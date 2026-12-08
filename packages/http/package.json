@@ -24,6 +24,9 @@
   ],
   "author": "MultiversX",
   "license": "MIT",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "devDependencies": {
     "@typescript-eslint/eslint-plugin": "^8.59.0",
     "@typescript-eslint/parser": "^8.59.0",
@@ -42,7 +45,7 @@
     "@multiversx/sdk-nestjs-monitoring": "^8.0.0",
     "@nestjs/common": "^12.x",
     "@nestjs/core": "^12.x",
-    "rxjs": "^7.8.0"
+    "rxjs": "^7.1.0"
   },
   "publishConfig": {
     "access": "public",
