@@ -33,6 +33,7 @@
   },
   "peerDependencies": {
     "@multiversx/sdk-nestjs-http": "^8.0.0",
+    "@multiversx/sdk-nestjs-monitoring": "^8.0.0",
     "@nestjs/common": "^12.x"
   },
   "publishConfig": {

@@ -25,14 +25,13 @@
   "author": "MultiversX",
   "license": "MIT",
   "devDependencies": {
-    "@types/redis": "^4.0.11",
     "@typescript-eslint/eslint-plugin": "^8.59.0",
     "@typescript-eslint/parser": "^8.59.0",
     "eslint": "^10.2.1",
     "typescript": "^6.0.3"
   },
   "dependencies": {
-    "ioredis": "^6.1.0"
+    "ioredis": "^6.1.1"
   },
   "peerDependencies": {
     "@nestjs/common": "^12.x"

@@ -25,7 +25,6 @@
   "author": "MultiversX",
   "license": "MIT",
   "devDependencies": {
-    "@types/axios": "^0.14.4",
     "@typescript-eslint/eslint-plugin": "^8.59.0",
     "@typescript-eslint/parser": "^8.59.0",
     "axios-mock-adapter": "^2.1.0",
@@ -36,13 +35,14 @@
     "@multiversx/sdk-core": "^16.1.0",
     "@multiversx/sdk-native-auth-client": "^2.0.1",
     "agentkeepalive": "^4.6.0",
-    "axios": "^1.20.0"
+    "axios": "^1.22.0"
   },
   "peerDependencies": {
     "@multiversx/sdk-nestjs-common": "^8.0.0",
     "@multiversx/sdk-nestjs-monitoring": "^8.0.0",
     "@nestjs/common": "^12.x",
-    "@nestjs/core": "^12.x"
+    "@nestjs/core": "^12.x",
+    "rxjs": "^7.8.0"
   },
   "publishConfig": {
     "access": "public",

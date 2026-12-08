@@ -33,6 +33,9 @@
   },
   "dependencies": {
     "@multiversx/sdk-core": "^16.1.0",
+    "ajv": "^8.20.0",
+    "bignumber.js": "^9.3.1",
+    "js-yaml": "^4.3.3",
     "nest-winston": "^2.0.0",
     "winston": "^3.19.0"
   },
@@ -41,7 +44,8 @@
     "@nestjs/common": "^12.x",
     "@nestjs/config": "^12.x",
     "@nestjs/core": "^12.x",
-    "@nestjs/swagger": "^12.x"
+    "@nestjs/swagger": "^12.x",
+    "rxjs": "^7.8.0"
   },
   "publishConfig": {
     "access": "public",
