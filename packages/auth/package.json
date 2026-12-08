@@ -36,7 +36,7 @@
   },
   "dependencies": {
     "@multiversx/sdk-core": "^16.1.0",
-    "@multiversx/sdk-native-auth-server": "^2.1.0",
+    "@multiversx/sdk-native-auth-server": "^3.0.0",
     "jsonwebtoken": "^9.0.3"
   },
   "peerDependencies": {
