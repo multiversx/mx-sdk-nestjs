@@ -36,18 +36,6 @@ jobs:
       - run: npm ci
       - run: npx lerna run build
 
-      - name: Create release (only for all packages)
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if [ -z "${{ github.event.inputs.package_name }}" ]; then
-            echo "Creating a release for all packages..."
-            RELEASE_TAG=v$(node -p "require('./lerna.json').version")
-            gh release create --prerelease $RELEASE_TAG --target=$GITHUB_SHA --title="$RELEASE_TAG" --generate-notes
-          else
-            echo "Skipping release creation because we're publishing a single package."
-          fi
-
       - name: Publish to npmjs
         run: |
           if [ -z "${{ github.event.inputs.package_name }}" ]; then
@@ -58,4 +46,16 @@ jobs:
 
             # Publish the specific package
             npx lerna publish from-package --yes --dist-tag ${{ github.event.inputs.channel }} --pre-dist-tag ${{ github.event.inputs.channel }}
+          fi
+
+      - name: Create release (only for all packages)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ -z "${{ github.event.inputs.package_name }}" ]; then
+            echo "Creating a release for all packages..."
+            RELEASE_TAG=v$(node -p "require('./lerna.json').version")
+            gh release create --prerelease $RELEASE_TAG --target=$GITHUB_SHA --title="$RELEASE_TAG" --generate-notes
+          else
+            echo "Skipping release creation because we're publishing a single package."
           fi
