@@ -25,6 +25,9 @@ jobs:
       - run: npm ci
       - run: npx lerna run build
 
+      - name: Publish to npmjs
+        run: npx lerna publish from-package --yes
+
       - name: Create release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -41,6 +44,3 @@ jobs:
 
           RELEASE_TAG=v$(node -p "require('./lerna.json').version")
           gh release create $RELEASE_TAG --target=$GITHUB_SHA --title="$RELEASE_TAG" --generate-notes --notes-file=notes.txt
-
-      - name: Publish to npmjs
-        run: npx lerna publish from-package --yes
