@@ -1,6 +1,6 @@
 {
   "name": "@multiversx/sdk-nestjs-rabbitmq",
-  "version": "7.4.0",
+  "version": "8.0.0",
   "description": "Multiversx SDK Nestjs rabbitmq client package",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
@@ -35,7 +35,7 @@
     "@golevelup/nestjs-rabbitmq": "9.1.2"
   },
   "peerDependencies": {
-    "@multiversx/sdk-nestjs-common": "^7.0.0",
+    "@multiversx/sdk-nestjs-common": "^8.0.0",
     "@nestjs/common": "^12.x",
     "@nestjs/core": "^12.x"
   },

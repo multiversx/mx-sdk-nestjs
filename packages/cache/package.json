@@ -1,6 +1,6 @@
 {
   "name": "@multiversx/sdk-nestjs-cache",
-  "version": "7.4.0",
+  "version": "8.0.0",
   "description": "Multiversx SDK Nestjs cache package",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
@@ -38,9 +38,9 @@
     "tiny-async-pool": "^2.1.0"
   },
   "peerDependencies": {
-    "@multiversx/sdk-nestjs-common": "^7.0.0",
-    "@multiversx/sdk-nestjs-monitoring": "^7.0.0",
-    "@multiversx/sdk-nestjs-redis": "^7.0.0",
+    "@multiversx/sdk-nestjs-common": "^8.0.0",
+    "@multiversx/sdk-nestjs-monitoring": "^8.0.0",
+    "@multiversx/sdk-nestjs-redis": "^8.0.0",
     "@nestjs/common": "^12.x",
     "@nestjs/core": "^12.x"
   },

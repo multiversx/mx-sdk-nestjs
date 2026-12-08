@@ -1,6 +1,6 @@
 {
   "name": "@multiversx/sdk-nestjs-elastic",
-  "version": "7.4.0",
+  "version": "8.0.0",
   "description": "Multiversx SDK Nestjs elastic package",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
@@ -32,7 +32,7 @@
     "typescript": "^6.0.3"
   },
   "peerDependencies": {
-    "@multiversx/sdk-nestjs-http": "^7.0.0",
+    "@multiversx/sdk-nestjs-http": "^8.0.0",
     "@nestjs/common": "^12.x"
   },
   "publishConfig": {
