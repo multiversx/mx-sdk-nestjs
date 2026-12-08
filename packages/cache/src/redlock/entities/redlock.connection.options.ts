@@ -12,6 +12,8 @@ export class RedlockConnectionOptions {
   name?: string | undefined;
   tls?: ConnectionOptions | undefined;
   db?: number | undefined;
+  /** Redis wire protocol; defaults to 2 (RESP2). */
+  protocol?: 2 | 3 | undefined;
 
   constructor(init?: Partial<RedlockConnectionOptions>) {
     Object.assign(this, init);

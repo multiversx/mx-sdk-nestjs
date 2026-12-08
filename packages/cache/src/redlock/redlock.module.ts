@@ -69,6 +69,6 @@ export class RedlockModule {
    * ioredis 6 defaults to RESP3; keep the RESP2 wire protocol used by ioredis 5 unless `protocol` is set explicitly.
    */
   private static createClient(options: RedlockConnectionOptions): Redis {
-    return new Redis({ protocol: 2, ...options });
+    return new Redis({ ...options, protocol: options.protocol ?? 2 });
   }
 }

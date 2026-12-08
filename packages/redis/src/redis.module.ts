@@ -46,7 +46,7 @@ export class RedisModule {
    * ioredis 6 defaults to RESP3; keep the RESP2 wire protocol used by ioredis 5 unless `protocol` is set explicitly.
    */
   private static createClient(options: RedisModuleOptions): Redis {
-    return new Redis({ protocol: 2, ...options.config });
+    return new Redis({ ...options.config, protocol: options.config?.protocol ?? 2 });
   }
 
   private static createConnectOptionsProviders(
