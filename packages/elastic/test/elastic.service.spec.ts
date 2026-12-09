@@ -1,3 +1,4 @@
+import { Logger } from "@nestjs/common";
 import { ApiService } from "@multiversx/sdk-nestjs-http";
 import { MetricsService } from "@multiversx/sdk-nestjs-monitoring";
 import { ElasticService } from "../src/elastic.service";
@@ -30,8 +31,9 @@ describe('ElasticService', () => {
         .mockResolvedValueOnce(page([]));
 
       const pages: any[][] = [];
-      await elasticService.getSearchAfterList('tokens', 'identifier', sortedQuery(), async items => { pages.push(items); });
+      const result = await elasticService.getSearchAfterList('tokens', 'identifier', sortedQuery(), async items => { pages.push(items); });
 
+      expect(result).toEqual({ partial: false, failedShards: 0 });
       expect(pages.map(items => items.map(item => item.identifier))).toEqual([['a', 'b'], ['c']]);
       expect(pages[0][0]).toEqual({ identifier: 'a', name: 'a', searchAfter: Buffer.from(JSON.stringify([1, 'a'])).toString('base64') });
 
@@ -79,6 +81,28 @@ describe('ElasticService', () => {
 
       expect(action).toHaveBeenCalledTimes(1);
       expect(action.mock.calls[0][0].map((item: any) => item.identifier)).toEqual(['a']);
+    });
+
+    it('passes partial pages to action, warns and reports them with allowPartialResults', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      post
+        .mockResolvedValueOnce(page([hit('a', [1, 'a'])], {
+          total: 2, successful: 1, failed: 1,
+          failures: [{ shard: 0, reason: { type: 'exception', reason: 'Trying to create too many scroll contexts' } }],
+        }))
+        .mockResolvedValueOnce(page([hit('b', [2, 'b'])]))
+        .mockResolvedValueOnce(page([]));
+
+      const pages: any[][] = [];
+      const result = await elasticService.getSearchAfterList('tokens', 'identifier', sortedQuery(), async items => { pages.push(items); }, { allowPartialResults: true });
+
+      expect(result).toEqual({ partial: true, failedShards: 1 });
+      expect(pages.map(items => items.map(item => item.identifier))).toEqual([['a'], ['b']]);
+      expect(post.mock.calls[0][0]).toBe('http://elastic/tokens/_search?allow_partial_search_results=true');
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][0]).toContain("Elastic search on 'tokens' failed on 1 of 2 shards: Trying to create too many scroll contexts");
+
+      warn.mockRestore();
     });
 
     it('propagates errors from the request', async () => {

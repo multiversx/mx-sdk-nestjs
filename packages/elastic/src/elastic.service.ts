@@ -1,4 +1,4 @@
-import { BadRequestException, forwardRef, Inject, Injectable } from "@nestjs/common";
+import { BadRequestException, forwardRef, Inject, Injectable, Logger } from "@nestjs/common";
 import { ApiService } from "@multiversx/sdk-nestjs-http";
 import { MetricsService, ElasticMetricType, PerformanceProfiler } from "@multiversx/sdk-nestjs-monitoring";
 import { ElasticQuery } from "./entities/elastic.query";
@@ -6,6 +6,8 @@ import { ElasticModuleOptions } from "./entities/elastic.module.options";
 
 @Injectable()
 export class ElasticService {
+  private readonly logger = new Logger(ElasticService.name);
+
   constructor(
     private readonly options: ElasticModuleOptions,
     @Inject(forwardRef(() => ApiService))
@@ -175,16 +177,25 @@ export class ElasticService {
   /**
    * Iterates over all documents matching the query using search_after, calling `action` for each page.
    * The query must have a sort that is unique per document (add a tiebreaker field), otherwise documents can be skipped or repeated.
-   * Throws if any shard fails, so `action` never receives a partial page.
+   * By default throws if any shard fails, so `action` never receives a partial page.
+   * With `allowPartialResults`, partial pages are passed to `action`, logged as warnings and reported in the result.
    */
-  async getSearchAfterList(collection: string, key: string, elasticQuery: ElasticQuery, action: (items: any[]) => Promise<void>, options?: { delayBetweenPages?: number }): Promise<void> {
+  async getSearchAfterList(
+    collection: string,
+    key: string,
+    elasticQuery: ElasticQuery,
+    action: (items: any[]) => Promise<void>,
+    options?: { delayBetweenPages?: number, allowPartialResults?: boolean },
+  ): Promise<{ partial: boolean, failedShards: number }> {
     if (!elasticQuery.sort || elasticQuery.sort.length === 0) {
       throw new Error('getSearchAfterList requires a sort on the elastic query');
     }
 
-    const url = `${this.options.url}/${collection}/_search?allow_partial_search_results=false`;
+    const allowPartialResults = options?.allowPartialResults ?? false;
+    const url = `${this.options.url}/${collection}/_search?allow_partial_search_results=${allowPartialResults}`;
 
     let searchAfter: any[] | undefined;
+    let failedShards = 0;
 
     while (true) {
       const elasticQueryJson: any = elasticQuery.toJson();
@@ -202,7 +213,13 @@ export class ElasticService {
       const shards = result.data._shards;
       if (shards?.failed > 0) {
         const reason = shards.failures?.[0]?.reason?.reason ?? shards.failures?.[0]?.reason?.type ?? 'unknown';
-        throw new Error(`Elastic search on '${collection}' failed on ${shards.failed} of ${shards.total} shards: ${reason}`);
+        const message = `Elastic search on '${collection}' failed on ${shards.failed} of ${shards.total} shards: ${reason}`;
+        if (!allowPartialResults) {
+          throw new Error(message);
+        }
+
+        this.logger.warn(`${message}; continuing with partial results`);
+        failedShards = Math.max(failedShards, shards.failed);
       }
 
       const documents = result.data.hits.hits;
@@ -221,6 +238,8 @@ export class ElasticService {
         await new Promise(resolve => setTimeout(resolve, options.delayBetweenPages));
       }
     }
+
+    return { partial: failedShards > 0, failedShards };
   }
 
   async getCustomValue(collection: string, identifier: string, attribute: string): Promise<any> {
