@@ -4,6 +4,8 @@ export * from './elastic.service';
 export * from './entities/abstract.query';
 export * from './entities/elastic.pagination';
 export * from './entities/elastic.query';
+export * from './entities/elastic.search.after.options';
+export * from './entities/elastic.search.after.result';
 export * from './entities/elastic.module.options';
 export * from './entities/elastic.module.async.options';
 export * from './entities/elastic.sort.order';

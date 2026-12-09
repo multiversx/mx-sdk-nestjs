@@ -42,6 +42,7 @@ describe('ElasticService', () => {
       expect(url).toBe('http://elastic/tokens/_search?allow_partial_search_results=false');
       expect(firstBody.from).toBeUndefined();
       expect(firstBody.size).toBe(2);
+      expect(firstBody.track_total_hits).toBe(false);
       expect(firstBody.search_after).toBeUndefined();
       expect(post.mock.calls[1][1].search_after).toEqual([2, 'b']);
       expect(post.mock.calls[2][1].search_after).toEqual([3, 'c']);
@@ -103,6 +104,66 @@ describe('ElasticService', () => {
       expect(warn.mock.calls[0][0]).toContain("Elastic search on 'tokens' failed on 1 of 2 shards: Trying to create too many scroll contexts");
 
       warn.mockRestore();
+    });
+
+    it('uses pages of 1000 when the query has no pagination', async () => {
+      post.mockResolvedValueOnce(page([]));
+      const query = ElasticQuery.create().withSort([{ name: 'identifier', order: ElasticSortOrder.ascending }]);
+
+      await elasticService.getSearchAfterList('tokens', 'identifier', query, jest.fn());
+
+      expect(post.mock.calls[0][1].size).toBe(1000);
+    });
+
+    it('throws on a timed out search by default', async () => {
+      post.mockResolvedValueOnce({ data: { timed_out: true, _shards: { total: 2, successful: 2, failed: 0 }, hits: { hits: [hit('a', [1, 'a'])] } } });
+      const action = jest.fn();
+
+      await expect(elasticService.getSearchAfterList('tokens', 'identifier', sortedQuery(), action)).rejects.toThrow("Elastic search on 'tokens' timed out");
+
+      expect(action).not.toHaveBeenCalled();
+    });
+
+    it('reports a timed out search as partial with allowPartialResults', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      post
+        .mockResolvedValueOnce({ data: { timed_out: true, _shards: { total: 2, successful: 2, failed: 0 }, hits: { hits: [hit('a', [1, 'a'])] } } })
+        .mockResolvedValueOnce(page([]));
+      const action = jest.fn();
+
+      const result = await elasticService.getSearchAfterList('tokens', 'identifier', sortedQuery(), action, { allowPartialResults: true });
+
+      expect(result).toEqual({ partial: true, failedShards: 0 });
+      expect(action).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledTimes(1);
+
+      warn.mockRestore();
+    });
+
+    it('waits delayBetweenPages between pages', async () => {
+      jest.useFakeTimers();
+      try {
+        post
+          .mockResolvedValueOnce(page([hit('a', [1, 'a'])]))
+          .mockResolvedValueOnce(page([]));
+
+        const promise = elasticService.getSearchAfterList('tokens', 'identifier', sortedQuery(), jest.fn(), { delayBetweenPages: 500 });
+
+        await jest.advanceTimersByTimeAsync(499);
+        expect(post).toHaveBeenCalledTimes(1);
+
+        await jest.advanceTimersByTimeAsync(1);
+        await promise;
+        expect(post).toHaveBeenCalledTimes(2);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('throws when hits have no sort values', async () => {
+      post.mockResolvedValueOnce(page([{ _id: 'a', _source: {} }]));
+
+      await expect(elasticService.getSearchAfterList('tokens', 'identifier', sortedQuery(), jest.fn())).rejects.toThrow('returned hits without sort values');
     });
 
     it('propagates errors from the request', async () => {
