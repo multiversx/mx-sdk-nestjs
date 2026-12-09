@@ -172,6 +172,57 @@ export class ElasticService {
     }
   }
 
+  /**
+   * Iterates over all documents matching the query using search_after, calling `action` for each page.
+   * The query must have a sort that is unique per document (add a tiebreaker field), otherwise documents can be skipped or repeated.
+   * Throws if any shard fails, so `action` never receives a partial page.
+   */
+  async getSearchAfterList(collection: string, key: string, elasticQuery: ElasticQuery, action: (items: any[]) => Promise<void>, options?: { delayBetweenPages?: number }): Promise<void> {
+    if (!elasticQuery.sort || elasticQuery.sort.length === 0) {
+      throw new Error('getSearchAfterList requires a sort on the elastic query');
+    }
+
+    const url = `${this.options.url}/${collection}/_search?allow_partial_search_results=false`;
+
+    let searchAfter: any[] | undefined;
+
+    while (true) {
+      const elasticQueryJson: any = elasticQuery.toJson();
+      delete elasticQueryJson.from;
+      if (searchAfter) {
+        elasticQueryJson.search_after = searchAfter;
+      }
+
+      const profiler = new PerformanceProfiler();
+      const result = await this.post(url, elasticQueryJson);
+      profiler.stop();
+
+      this.metricsService.setElasticDuration(collection, ElasticMetricType.list, profiler.duration);
+
+      const shards = result.data._shards;
+      if (shards?.failed > 0) {
+        const reason = shards.failures?.[0]?.reason?.reason ?? shards.failures?.[0]?.reason?.type ?? 'unknown';
+        throw new Error(`Elastic search on '${collection}' failed on ${shards.failed} of ${shards.total} shards: ${reason}`);
+      }
+
+      const documents = result.data.hits.hits;
+      if (documents.length === 0) {
+        break;
+      }
+
+      await action(this.formatDocuments(documents, key));
+
+      searchAfter = documents[documents.length - 1].sort;
+      if (!searchAfter) {
+        throw new Error(`Elastic search on '${collection}' returned hits without sort values`);
+      }
+
+      if (options?.delayBetweenPages) {
+        await new Promise(resolve => setTimeout(resolve, options.delayBetweenPages));
+      }
+    }
+  }
+
   async getCustomValue(collection: string, identifier: string, attribute: string): Promise<any> {
     const customValuePrefix = this.options.customValuePrefix;
     if (!customValuePrefix) {
