@@ -115,6 +115,23 @@ describe('ElasticService', () => {
       expect(post.mock.calls[0][1].size).toBe(1000);
     });
 
+    it('rejects a page size of 0', async () => {
+      const query = sortedQuery().withPagination({ from: 0, size: 0 });
+
+      await expect(elasticService.getSearchAfterList('tokens', 'identifier', query, jest.fn())).rejects.toThrow('requires a positive page size, got 0');
+
+      expect(post).not.toHaveBeenCalled();
+    });
+
+    it('accepts a sort given through withExtra', async () => {
+      post.mockResolvedValueOnce(page([]));
+      const query = ElasticQuery.create().withExtra({ sort: [{ identifier: { order: 'asc' } }] });
+
+      await elasticService.getSearchAfterList('tokens', 'identifier', query, jest.fn());
+
+      expect(post.mock.calls[0][1].sort).toEqual([{ identifier: { order: 'asc' } }]);
+    });
+
     it('throws on a timed out search by default', async () => {
       post.mockResolvedValueOnce({ data: { timed_out: true, _shards: { total: 2, successful: 2, failed: 0 }, hits: { hits: [hit('a', [1, 'a'])] } } });
       const action = jest.fn();

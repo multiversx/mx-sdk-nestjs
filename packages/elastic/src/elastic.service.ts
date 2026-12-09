@@ -204,8 +204,17 @@ export class ElasticService {
     action: (items: any[]) => Promise<void>,
     options?: ElasticSearchAfterOptions,
   ): Promise<ElasticSearchAfterResult> {
-    if (!elasticQuery.sort || elasticQuery.sort.length === 0) {
+    const baseQueryJson: any = elasticQuery.toJson();
+    delete baseQueryJson.from;
+    baseQueryJson.size ??= SEARCH_AFTER_DEFAULT_PAGE_SIZE;
+    baseQueryJson.track_total_hits = false;
+
+    if (!Array.isArray(baseQueryJson.sort) || baseQueryJson.sort.length === 0) {
       throw new Error('getSearchAfterList requires a sort on the elastic query');
+    }
+
+    if (!(baseQueryJson.size > 0)) {
+      throw new Error(`getSearchAfterList requires a positive page size, got ${baseQueryJson.size}`);
     }
 
     const allowPartialResults = options?.allowPartialResults ?? false;
@@ -216,10 +225,7 @@ export class ElasticService {
     let partial = false;
 
     while (true) {
-      const elasticQueryJson: any = elasticQuery.toJson();
-      delete elasticQueryJson.from;
-      elasticQueryJson.size ??= SEARCH_AFTER_DEFAULT_PAGE_SIZE;
-      elasticQueryJson.track_total_hits = false;
+      const elasticQueryJson: any = { ...baseQueryJson };
       if (searchAfter) {
         elasticQueryJson.search_after = searchAfter;
       }
