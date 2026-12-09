@@ -115,10 +115,10 @@ describe('ElasticService', () => {
       expect(post.mock.calls[0][1].size).toBe(1000);
     });
 
-    it('rejects a page size of 0', async () => {
-      const query = sortedQuery().withPagination({ from: 0, size: 0 });
+    it.each([0, -1, 2.5, NaN])('rejects a page size of %s', async (size) => {
+      const query = sortedQuery().withPagination({ from: 0, size });
 
-      await expect(elasticService.getSearchAfterList('tokens', 'identifier', query, jest.fn())).rejects.toThrow('requires a positive page size, got 0');
+      await expect(elasticService.getSearchAfterList('tokens', 'identifier', query, jest.fn())).rejects.toThrow(`requires a positive integer page size, got ${size}`);
 
       expect(post).not.toHaveBeenCalled();
     });

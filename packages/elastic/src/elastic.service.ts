@@ -213,8 +213,8 @@ export class ElasticService {
       throw new Error('getSearchAfterList requires a sort on the elastic query');
     }
 
-    if (!(baseQueryJson.size > 0)) {
-      throw new Error(`getSearchAfterList requires a positive page size, got ${baseQueryJson.size}`);
+    if (!Number.isInteger(baseQueryJson.size) || baseQueryJson.size <= 0) {
+      throw new Error(`getSearchAfterList requires a positive integer page size, got ${baseQueryJson.size}`);
     }
 
     const allowPartialResults = options?.allowPartialResults ?? false;
