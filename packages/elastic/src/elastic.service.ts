@@ -188,12 +188,15 @@ export class ElasticService {
    * - sort fields present on every document (or with an explicit `missing`) and numeric values within ±2^53:
    *   larger values, and the Long.MAX/MIN placeholders Elasticsearch uses for missing values, lose precision in JSON
    *   and corrupt the cursor;
-   * - the page size comes from `withPagination` (`from` is ignored); without it, pages of 1000 are used.
+   * - the sort must be an array, as built by `withSort`;
+   * - the page size comes from `withPagination` (`from` is ignored); without it, pages of 1000 are used
+   *   (note that `new ElasticPagination()` defaults to 25).
    *
    * The iteration is not a snapshot: documents written or re-sorted while it runs can be skipped or returned twice.
    *
    * By default it throws if any shard fails or the search times out, so `action` never receives a partial page.
-   * With `allowPartialResults`, partial pages are passed to `action`, logged as warnings and reported in the result.
+   * With `allowPartialResults`, partial pages are passed to `action`, logged as warnings and reported in the result:
+   * check `partial`, not `maxFailedShards` (a timeout alone leaves it at 0).
    * A partial result can miss documents anywhere in the order (the cursor moves past the failed shard's documents),
    * so it should not replace a complete cached list.
    */
@@ -221,8 +224,9 @@ export class ElasticService {
     const url = `${this.options.url}/${collection}/_search?allow_partial_search_results=${allowPartialResults}`;
 
     let searchAfter: any[] | undefined;
-    let failedShards = 0;
+    let maxFailedShards = 0;
     let partial = false;
+    let timedOutAny = false;
 
     while (true) {
       const elasticQueryJson: any = { ...baseQueryJson };
@@ -237,11 +241,11 @@ export class ElasticService {
       this.metricsService.setElasticDuration(collection, ElasticMetricType.list, profiler.duration);
 
       const shards = result.data._shards;
-      const shardsFailed = shards?.failed > 0;
+      const hasShardFailures = shards?.failed > 0;
       const timedOut = result.data.timed_out === true;
-      if (shardsFailed || timedOut) {
+      if (hasShardFailures || timedOut) {
         const reason = shards?.failures?.[0]?.reason?.reason ?? shards?.failures?.[0]?.reason?.type ?? 'unknown';
-        const message = shardsFailed
+        const message = hasShardFailures
           ? `Elastic search on '${collection}' failed on ${shards.failed} of ${shards.total} shards: ${reason}`
           : `Elastic search on '${collection}' timed out`;
         if (!allowPartialResults) {
@@ -250,7 +254,8 @@ export class ElasticService {
 
         this.logger.warn(`${message}; continuing with partial results`);
         partial = true;
-        failedShards = Math.max(failedShards, shards?.failed ?? 0);
+        timedOutAny ||= timedOut;
+        maxFailedShards = Math.max(maxFailedShards, shards?.failed ?? 0);
       }
 
       const documents = result.data.hits.hits;
@@ -258,19 +263,21 @@ export class ElasticService {
         break;
       }
 
-      await action(this.formatDocuments(documents, key));
-
-      searchAfter = documents[documents.length - 1].sort;
-      if (!searchAfter) {
+      const nextSearchAfter = documents[documents.length - 1].sort;
+      if (!nextSearchAfter) {
         throw new Error(`Elastic search on '${collection}' returned hits without sort values`);
       }
+
+      await action(this.formatDocuments(documents, key));
+
+      searchAfter = nextSearchAfter;
 
       if (options?.delayBetweenPages) {
         await new Promise(resolve => setTimeout(resolve, options.delayBetweenPages));
       }
     }
 
-    return { partial, failedShards };
+    return { partial, timedOut: timedOutAny, maxFailedShards };
   }
 
   async getCustomValue(collection: string, identifier: string, attribute: string): Promise<any> {

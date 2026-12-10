@@ -33,7 +33,7 @@ describe('ElasticService', () => {
       const pages: any[][] = [];
       const result = await elasticService.getSearchAfterList('tokens', 'identifier', sortedQuery(), async items => { pages.push(items); });
 
-      expect(result).toEqual({ partial: false, failedShards: 0 });
+      expect(result).toEqual({ partial: false, timedOut: false, maxFailedShards: 0 });
       expect(pages.map(items => items.map(item => item.identifier))).toEqual([['a', 'b'], ['c']]);
       expect(pages[0][0]).toEqual({ identifier: 'a', name: 'a', searchAfter: Buffer.from(JSON.stringify([1, 'a'])).toString('base64') });
 
@@ -97,7 +97,7 @@ describe('ElasticService', () => {
       const pages: any[][] = [];
       const result = await elasticService.getSearchAfterList('tokens', 'identifier', sortedQuery(), async items => { pages.push(items); }, { allowPartialResults: true });
 
-      expect(result).toEqual({ partial: true, failedShards: 1 });
+      expect(result).toEqual({ partial: true, timedOut: false, maxFailedShards: 1 });
       expect(pages.map(items => items.map(item => item.identifier))).toEqual([['a'], ['b']]);
       expect(post.mock.calls[0][0]).toBe('http://elastic/tokens/_search?allow_partial_search_results=true');
       expect(warn).toHaveBeenCalledTimes(1);
@@ -150,7 +150,7 @@ describe('ElasticService', () => {
 
       const result = await elasticService.getSearchAfterList('tokens', 'identifier', sortedQuery(), action, { allowPartialResults: true });
 
-      expect(result).toEqual({ partial: true, failedShards: 0 });
+      expect(result).toEqual({ partial: true, timedOut: true, maxFailedShards: 0 });
       expect(action).toHaveBeenCalledTimes(1);
       expect(warn).toHaveBeenCalledTimes(1);
 
@@ -180,7 +180,11 @@ describe('ElasticService', () => {
     it('throws when hits have no sort values', async () => {
       post.mockResolvedValueOnce(page([{ _id: 'a', _source: {} }]));
 
-      await expect(elasticService.getSearchAfterList('tokens', 'identifier', sortedQuery(), jest.fn())).rejects.toThrow('returned hits without sort values');
+      const action = jest.fn();
+
+      await expect(elasticService.getSearchAfterList('tokens', 'identifier', sortedQuery(), action)).rejects.toThrow('returned hits without sort values');
+
+      expect(action).not.toHaveBeenCalled();
     });
 
     it('propagates errors from the request', async () => {
