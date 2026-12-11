@@ -1,11 +1,17 @@
-import { BadRequestException, forwardRef, Inject, Injectable } from "@nestjs/common";
+import { BadRequestException, forwardRef, Inject, Injectable, Logger } from "@nestjs/common";
 import { ApiService } from "@multiversx/sdk-nestjs-http";
 import { MetricsService, ElasticMetricType, PerformanceProfiler } from "@multiversx/sdk-nestjs-monitoring";
 import { ElasticQuery } from "./entities/elastic.query";
 import { ElasticModuleOptions } from "./entities/elastic.module.options";
+import { ElasticSearchAfterOptions } from "./entities/elastic.search.after.options";
+import { ElasticSearchAfterResult } from "./entities/elastic.search.after.result";
+
+const SEARCH_AFTER_DEFAULT_PAGE_SIZE = 1000;
 
 @Injectable()
 export class ElasticService {
+  private readonly logger = new Logger(ElasticService.name);
+
   constructor(
     private readonly options: ElasticModuleOptions,
     @Inject(forwardRef(() => ApiService))
@@ -152,7 +158,7 @@ export class ElasticService {
         });
 
         scrollProfiler.stop();
-        this.metricsService.setElasticDuration(collection, ElasticMetricType.list, profiler.duration);
+        this.metricsService.setElasticDuration(collection, ElasticMetricType.list, scrollProfiler.duration);
 
         const scrollDocuments = scrollResult.data.hits.hits;
         if (scrollDocuments.length === 0) {
@@ -170,6 +176,108 @@ export class ElasticService {
         scroll_id: scrollId,
       });
     }
+  }
+
+  /**
+   * Iterates over all documents matching the query using search_after, calling `action` for each page.
+   * Replacement for `getScrollableList` that keeps no scroll context open on the cluster.
+   *
+   * Requirements on the query:
+   * - a sort that is unique per document: end it with a tiebreaker keyword field such as `identifier`,
+   *   otherwise documents with equal sort values can be skipped;
+   * - sort fields present on every document (or with an explicit `missing`) and numeric values within ±2^53:
+   *   larger values, and the Long.MAX/MIN placeholders Elasticsearch uses for missing values, lose precision in JSON
+   *   and corrupt the cursor;
+   * - the sort must be an array, as built by `withSort`;
+   * - the page size comes from `withPagination` (`from` is ignored); without it, pages of 1000 are used
+   *   (note that `new ElasticPagination()` defaults to 25).
+   *
+   * The iteration is not a snapshot: documents written or re-sorted while it runs can be skipped or returned twice.
+   *
+   * By default it throws if any shard fails or the search times out, so `action` never receives a partial page.
+   * With `allowPartialResults`, partial pages are passed to `action`, logged as warnings and reported in the result:
+   * check `partial`, not `maxFailedShards` (a timeout alone leaves it at 0).
+   * A partial result can miss documents anywhere in the order (the cursor moves past the failed shard's documents),
+   * so it should not replace a complete cached list.
+   */
+  async getSearchAfterList(
+    collection: string,
+    key: string,
+    elasticQuery: ElasticQuery,
+    action: (items: any[]) => Promise<void>,
+    options?: ElasticSearchAfterOptions,
+  ): Promise<ElasticSearchAfterResult> {
+    const baseQueryJson: any = elasticQuery.toJson();
+    delete baseQueryJson.from;
+    baseQueryJson.size ??= SEARCH_AFTER_DEFAULT_PAGE_SIZE;
+    baseQueryJson.track_total_hits = false;
+
+    if (!Array.isArray(baseQueryJson.sort) || baseQueryJson.sort.length === 0) {
+      throw new Error('getSearchAfterList requires a sort on the elastic query');
+    }
+
+    if (!Number.isInteger(baseQueryJson.size) || baseQueryJson.size <= 0) {
+      throw new Error(`getSearchAfterList requires a positive integer page size, got ${baseQueryJson.size}`);
+    }
+
+    const allowPartialResults = options?.allowPartialResults ?? false;
+    const url = `${this.options.url}/${collection}/_search?allow_partial_search_results=${allowPartialResults}`;
+
+    let searchAfter: any[] | undefined;
+    let maxFailedShards = 0;
+    let partial = false;
+    let timedOutAny = false;
+
+    while (true) {
+      const elasticQueryJson: any = { ...baseQueryJson };
+      if (searchAfter) {
+        elasticQueryJson.search_after = searchAfter;
+      }
+
+      const profiler = new PerformanceProfiler();
+      const result = await this.post(url, elasticQueryJson);
+      profiler.stop();
+
+      this.metricsService.setElasticDuration(collection, ElasticMetricType.list, profiler.duration);
+
+      const shards = result.data._shards;
+      const hasShardFailures = shards?.failed > 0;
+      const timedOut = result.data.timed_out === true;
+      if (hasShardFailures || timedOut) {
+        const reason = shards?.failures?.[0]?.reason?.reason ?? shards?.failures?.[0]?.reason?.type ?? 'unknown';
+        const message = hasShardFailures
+          ? `Elastic search on '${collection}' failed on ${shards.failed} of ${shards.total} shards: ${reason}`
+          : `Elastic search on '${collection}' timed out`;
+        if (!allowPartialResults) {
+          throw new Error(message);
+        }
+
+        this.logger.warn(`${message}; continuing with partial results`);
+        partial = true;
+        timedOutAny ||= timedOut;
+        maxFailedShards = Math.max(maxFailedShards, shards?.failed ?? 0);
+      }
+
+      const documents = result.data.hits.hits;
+      if (documents.length === 0) {
+        break;
+      }
+
+      const nextSearchAfter = documents[documents.length - 1].sort;
+      if (!nextSearchAfter) {
+        throw new Error(`Elastic search on '${collection}' returned hits without sort values`);
+      }
+
+      await action(this.formatDocuments(documents, key));
+
+      searchAfter = nextSearchAfter;
+
+      if (options?.delayBetweenPages) {
+        await new Promise(resolve => setTimeout(resolve, options.delayBetweenPages));
+      }
+    }
+
+    return { partial, timedOut: timedOutAny, maxFailedShards };
   }
 
   async getCustomValue(collection: string, identifier: string, attribute: string): Promise<any> {
