@@ -128,9 +128,16 @@ describe('RedisCacheService writes with ttl', () => {
   let redis: Record<string, jest.Mock>;
   let redisCacheService: RedisCacheService;
 
+  let queued: any[][];
+
   beforeEach(() => {
     exec = jest.fn();
-    multi = jest.fn().mockReturnValue({ exec });
+    queued = [];
+    const transaction: any = { exec };
+    for (const name of ['incr', 'decr', 'incrby', 'expire', 'hset', 'hincrby', 'zadd', 'zincrby', 'sadd', 'rpush']) {
+      transaction[name] = (...args: any[]) => { queued.push([name, ...args]); return transaction; };
+    }
+    multi = jest.fn().mockReturnValue(transaction);
     redis = {
       multi,
       incr: jest.fn().mockResolvedValue(1),
@@ -154,7 +161,7 @@ describe('RedisCacheService writes with ttl', () => {
     { name: 'decrement', run: (s, ttl) => s.decrement('key', ttl), command: ['decr', 'key'], direct: 'decr', result: -1 },
     { name: 'incrby', run: (s, ttl) => s.incrby('key', 5, ttl), command: ['incrby', 'key', 5], direct: 'incrby', result: 5 },
     { name: 'hset', run: (s, ttl) => s.hset('hash', 'field', { a: 1 }, true, ttl), command: ['hset', 'hash', 'field', '{"a":1}'], direct: 'hset', result: 1 },
-    { name: 'hsetMany', run: (s, ttl) => s.hsetMany('hash', [['f1', 1], ['f2', 'v']], true, ttl), command: ['hset', 'hash', 'f1', '1', 'f2', '"v"'], direct: 'hset', result: 1 },
+    { name: 'hsetMany', run: (s, ttl) => s.hsetMany('hash', [['f1', 1], ['f2', 'v']], true, ttl), command: ['hset', 'hash', new Map([['f1', '1'], ['f2', '"v"']])], direct: 'hset', result: 1 },
     { name: 'hincrby', run: (s, ttl) => s.hincrby('hash', 'field', 3, ttl), command: ['hincrby', 'hash', 'field', 3], direct: 'hincrby', result: 3 },
     { name: 'zadd', run: (s, ttl) => s.zadd('key', 'member', 7, ['NX'], ttl), command: ['zadd', 'key', 'NX', 7, 'member'], direct: 'zadd', result: 1 },
     { name: 'zincrby', run: (s, ttl) => s.zincrby('key', 'member', 2, ttl), command: ['zincrby', 'key', 2, 'member'], direct: 'zincrby', result: '2' },
@@ -169,18 +176,19 @@ describe('RedisCacheService writes with ttl', () => {
 
     const value = await run(redisCacheService, 60);
 
-    expect(multi).toHaveBeenCalledWith([command, ['expire', keyOf(command), 60]]);
+    expect(queued).toEqual([command, ['expire', keyOf(command), 60]]);
     expect(redis[direct]).not.toHaveBeenCalled();
     expect(redis.expire).not.toHaveBeenCalled();
     expect(value).toEqual(result);
   });
 
-  it.each(cases.filter(c => c.name !== 'saddWithTtl'))('$name should run only the command and leave the expiration unchanged without a ttl', async ({ run, direct, result }) => {
+  it.each(cases.filter(c => c.name !== 'saddWithTtl'))('$name should run only the command and leave the expiration unchanged without a ttl', async ({ run, command, direct, result }) => {
     const value = await run(redisCacheService, null);
 
     expect(multi).not.toHaveBeenCalled();
     expect(redis.expire).not.toHaveBeenCalled();
     expect(redis[direct]).toHaveBeenCalledTimes(1);
+    expect(redis[direct]).toHaveBeenCalledWith(...command.slice(1));
     expect(value).toEqual(result);
   });
 
