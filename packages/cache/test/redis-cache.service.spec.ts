@@ -217,6 +217,13 @@ describe('RedisCacheService writes with ttl', () => {
     await expect(redisCacheService.hincrby('hash', 'field', 1, 60)).rejects.toThrow('The redis transaction was aborted');
   });
 
+  it.each([0, -1, 1.5, null as unknown as number])('saddWithTtl should reject the ttl %p before writing', async (ttl) => {
+    await expect(redisCacheService.saddWithTtl('key', ['a'], ttl)).rejects.toThrow('saddWithTtl requires a positive integer ttl in seconds');
+
+    expect(multi).not.toHaveBeenCalled();
+    expect(redis.sadd).not.toHaveBeenCalled();
+  });
+
   it('saddWithTtl should not call redis for an empty value list', async () => {
     const value = await redisCacheService.saddWithTtl('key', [], 60);
 

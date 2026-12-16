@@ -378,6 +378,13 @@ export class RedisCacheService {
     return found;
   }
 
+  /**
+   * Increments the number stored at the key by one.
+   *
+   * @param ttl - Optional ttl in seconds. When positive, it is set in the same transaction as the write
+   * and refreshed on every call. `null`, `0` or a negative value leave the key's current expiration unchanged,
+   * so a new key is created without one.
+   */
   async increment(
     key: string,
     ttl: number | null = null,
@@ -399,6 +406,13 @@ export class RedisCacheService {
     }
   }
 
+  /**
+   * Increments the number stored at the key by the given value.
+   *
+   * @param ttl - Optional ttl in seconds. When positive, it is set in the same transaction as the write
+   * and refreshed on every call. `null`, `0` or a negative value leave the key's current expiration unchanged,
+   * so a new key is created without one.
+   */
   async incrby(
     key: string,
     value: number | string,
@@ -421,6 +435,13 @@ export class RedisCacheService {
     }
   }
 
+  /**
+   * Decrements the number stored at the key by one.
+   *
+   * @param ttl - Optional ttl in seconds. When positive, it is set in the same transaction as the write
+   * and refreshed on every call. `null`, `0` or a negative value leave the key's current expiration unchanged,
+   * so a new key is created without one.
+   */
   async decrement(
     key: string,
     ttl: number | null = null,
@@ -496,6 +517,13 @@ export class RedisCacheService {
     return null;
   }
 
+  /**
+   * Sets a field of the hash to the JSON serialized value.
+   *
+   * @param ttl - Optional ttl in seconds. When positive, it is set in the same transaction as the write
+   * and refreshed on every call. `null`, `0` or a negative value leave the key's current expiration unchanged,
+   * so a new key is created without one.
+   */
   async hset<T>(
     hash: string,
     field: string,
@@ -524,6 +552,13 @@ export class RedisCacheService {
     }
   }
 
+  /**
+   * Sets several fields of the hash to their JSON serialized values.
+   *
+   * @param ttl - Optional ttl in seconds. When positive, it is set in the same transaction as the write
+   * and refreshed on every call. `null`, `0` or a negative value leave the key's current expiration unchanged,
+   * so a new key is created without one.
+   */
   async hsetMany(
     hash: string,
     fieldsValues: [string, any][],
@@ -558,6 +593,13 @@ export class RedisCacheService {
     }
   }
 
+  /**
+   * Increments the number stored in a field of the hash by the given value.
+   *
+   * @param ttl - Optional ttl in seconds. When positive, it is set in the same transaction as the write
+   * and refreshed on every call. `null`, `0` or a negative value leave the key's current expiration unchanged,
+   * so a new key is created without one.
+   */
   async hincrby(
     hash: string,
     field: string,
@@ -601,6 +643,13 @@ export class RedisCacheService {
     }
   }
 
+  /**
+   * Adds a member with the given score to the sorted set.
+   *
+   * @param ttl - Optional ttl in seconds. When positive, it is set in the same transaction as the write
+   * and refreshed on every call. `null`, `0` or a negative value leave the key's current expiration unchanged,
+   * so a new key is created without one.
+   */
   async zadd(
     key: string,
     member: string,
@@ -627,6 +676,13 @@ export class RedisCacheService {
     }
   }
 
+  /**
+   * Increments the score of a member of the sorted set.
+   *
+   * @param ttl - Optional ttl in seconds. When positive, it is set in the same transaction as the write
+   * and refreshed on every call. `null`, `0` or a negative value leave the key's current expiration unchanged,
+   * so a new key is created without one.
+   */
   async zincrby(
     key: string,
     member: string,
@@ -745,7 +801,7 @@ export class RedisCacheService {
    *
    * @param key - The key of the set.
    * @param values - The values to add. Nothing is written when empty.
-   * @param ttl - The ttl in seconds, applied on every call (sliding expiration).
+   * @param ttl - The ttl in seconds, applied on every call (sliding expiration). Must be a positive integer.
    * @returns The number of values that were added to the set.
    */
   async saddWithTtl(
@@ -753,6 +809,10 @@ export class RedisCacheService {
     values: string[],
     ttl: number,
   ): Promise<number> {
+    if (!Number.isInteger(ttl) || ttl <= 0) {
+      throw new Error(`saddWithTtl requires a positive integer ttl in seconds, got ${ttl}`);
+    }
+
     if (values.length === 0) {
       return 0;
     }
@@ -765,7 +825,7 @@ export class RedisCacheService {
         this.logger.error('An error occurred while trying to sadd with ttl in redis.', {
           exception: error?.toString(),
           key,
-          values,
+          valuesCount: values.length,
           ttl,
         });
       }
@@ -1033,6 +1093,13 @@ export class RedisCacheService {
     }
   }
 
+  /**
+   * Appends the items to the list. Errors are logged and not thrown.
+   *
+   * @param ttl - Optional ttl in seconds. When positive, it is set in the same transaction as the write
+   * and refreshed on every call. `null`, `0` or a negative value leave the key's current expiration unchanged,
+   * so a new key is created without one.
+   */
   async rpush(key: string, items: any, ttl: number | null = null): Promise<void> {
     const performanceProfiler = new PerformanceProfiler();
     try {
@@ -1132,6 +1199,9 @@ export class RedisCacheService {
    * in one MULTI/EXEC transaction, so the key can never be left without an expiration.
    * The expiration is applied on every call (sliding). Without a ttl, the command runs alone
    * and the key's current expiration is left unchanged.
+   *
+   * MULTI/EXEC has no rollback: when the command fails at execution time (for example WRONGTYPE),
+   * EXPIRE still runs on the existing key. The error is thrown either way.
    */
   private async withTtl<T>(
     key: string,

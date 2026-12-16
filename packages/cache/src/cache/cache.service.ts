@@ -171,6 +171,13 @@ export class CacheService {
     return this.redisCacheService.setOrUpdate<T>(key, createValueFunc, ttl, cacheNullable);
   }
 
+  /**
+   * Increments the number stored at the key in redis by one.
+   *
+   * @param ttl - Optional ttl in seconds. When positive, it is set in the same transaction as the write
+   * and refreshed on every call. `null`, `0` or a negative value leave the key's current expiration unchanged,
+   * so a new key is created without one.
+   */
   incrementRemote(
     key: string,
     ttl: number | null = null,
@@ -178,6 +185,13 @@ export class CacheService {
     return this.redisCacheService.increment(key, ttl);
   }
 
+  /**
+   * Increments the score of a member of the sorted set in redis.
+   *
+   * @param ttl - Optional ttl in seconds. When positive, it is set in the same transaction as the write
+   * and refreshed on every call. `null`, `0` or a negative value leave the key's current expiration unchanged,
+   * so a new key is created without one.
+   */
   zIncrementRemote(
     key: string,
     increment: number,
@@ -203,6 +217,13 @@ export class CacheService {
     return this.redisCacheService.zrangebyscore(key, from, to, { withScores: true });
   }
 
+  /**
+   * Decrements the number stored at the key in redis by one.
+   *
+   * @param ttl - Optional ttl in seconds. When positive, it is set in the same transaction as the write
+   * and refreshed on every call. `null`, `0` or a negative value leave the key's current expiration unchanged,
+   * so a new key is created without one.
+   */
   decrementRemote(
     key: string,
     ttl: number | null = null,
@@ -520,6 +541,10 @@ export class CacheService {
     await this.redisCacheService.sadd(key, ...values);
   }
 
+  /**
+   * Adds the values to the set in redis and sets its ttl in the same transaction.
+   * The ttl, in seconds, must be a positive integer and is refreshed on every call.
+   */
   async setAddRemoteWithTtl(key: string, values: string[], ttl: number): Promise<number> {
     return await this.redisCacheService.saddWithTtl(key, values, ttl);
   }
@@ -536,6 +561,13 @@ export class CacheService {
     return await this.redisCacheService.hgetall(hash);
   }
 
+  /**
+   * Sets a field of the hash in redis to the JSON serialized value.
+   *
+   * @param ttl - Optional ttl in seconds. When positive, it is set in the same transaction as the write
+   * and refreshed on every call. `null`, `0` or a negative value leave the key's current expiration unchanged,
+   * so a new key is created without one.
+   */
   async hashSetRemote<T>(
     hash: string,
     field: string,
@@ -546,6 +578,13 @@ export class CacheService {
     return await this.redisCacheService.hset<T>(hash, field, value, cacheNullable, ttl);
   }
 
+  /**
+   * Sets several fields of the hash in redis to their JSON serialized values.
+   *
+   * @param ttl - Optional ttl in seconds. When positive, it is set in the same transaction as the write
+   * and refreshed on every call. `null`, `0` or a negative value leave the key's current expiration unchanged,
+   * so a new key is created without one.
+   */
   async hashSetManyRemote(
     hash: string,
     fieldsValues: [string, any][],
@@ -555,6 +594,13 @@ export class CacheService {
     return await this.redisCacheService.hsetMany(hash, fieldsValues, cacheNullable, ttl);
   }
 
+  /**
+   * Increments the number stored in a field of the hash in redis.
+   *
+   * @param ttl - Optional ttl in seconds. When positive, it is set in the same transaction as the write
+   * and refreshed on every call. `null`, `0` or a negative value leave the key's current expiration unchanged,
+   * so a new key is created without one.
+   */
   async hashIncrementRemote(
     hash: string,
     field: string,
