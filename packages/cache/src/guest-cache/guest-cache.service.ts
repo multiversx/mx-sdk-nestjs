@@ -70,9 +70,8 @@ export class GuestCacheService {
 
     if (isFirstEntryForThisKey) {
       // If it is first entry for this key, set expire date and request body
-      await this.cacheService.zincrby(redisCounterKey, gqlQueryMd5, 0);
+      await this.cacheService.zincrby(redisCounterKey, gqlQueryMd5, 0, 2 * 60);
       await this.cacheService.set(redisQueryKey, redisValue, 2 * 60);
-      await this.cacheService.expire(redisCounterKey, 2 * 60);
     }
 
     // If the value for this is already computed

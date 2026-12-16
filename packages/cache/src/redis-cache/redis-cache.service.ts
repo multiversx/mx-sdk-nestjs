@@ -743,7 +743,7 @@ export class RedisCacheService {
    *
    * @param key - The key of the set.
    * @param values - The values to add. Nothing is written when empty.
-   * @param ttl - The ttl in seconds, applied on every call (sliding expiration). Must be a positive integer.
+   * @param ttl - The ttl in seconds, applied on every write (sliding expiration). Must be a positive integer.
    * @returns The number of values that were added to the set.
    */
   async saddWithTtl(
@@ -751,7 +751,7 @@ export class RedisCacheService {
     values: string[],
     ttl: number,
   ): Promise<number> {
-    if (!Number.isInteger(ttl) || ttl <= 0) {
+    if (!Number.isSafeInteger(ttl) || ttl <= 0) {
       throw new Error(`saddWithTtl requires a positive integer ttl in seconds, got ${ttl}`);
     }
 
@@ -761,7 +761,7 @@ export class RedisCacheService {
 
     const performanceProfiler = new PerformanceProfiler();
     try {
-      return await this.withTtl<number>(key, ttl, client => client.sadd(key, ...values));
+      return await this.withTtl<number>(key, ttl, client => client.sadd(key, values));
     } catch (error) {
       if (error instanceof Error) {
         this.logger.error('An error occurred while trying to sadd with ttl in redis.', {
@@ -1048,6 +1048,9 @@ export class RedisCacheService {
           key,
         });
       }
+      if (ttl != null) {
+        throw error;
+      }
     } finally {
       performanceProfiler.stop();
       this.metricsService.setRedisDuration('RPUSH', performanceProfiler.duration);
@@ -1132,8 +1135,9 @@ export class RedisCacheService {
   /**
    * Runs a write command, and when a positive ttl is given, runs it together with EXPIRE
    * in one MULTI/EXEC transaction, so the key can never be left without an expiration.
-   * The expiration is applied on every call (sliding). Without a ttl, the command runs alone
-   * and the key's current expiration is left unchanged.
+   * The expiration is applied on every write (sliding). Without a ttl, or with a ttl of 0 or below,
+   * the command runs alone and the key's current expiration is left unchanged. A ttl that is not
+   * a safe integer (including a string) throws before writing.
    *
    * `write` must issue exactly one command on the client it receives: the redis client itself
    * without a ttl, or the MULTI transaction with a ttl.
@@ -1146,17 +1150,26 @@ export class RedisCacheService {
     ttl: number | null | undefined,
     write: (client: Redis | ChainableCommander) => unknown,
   ): Promise<T> {
-    if (typeof ttl !== 'number' || ttl <= 0) {
-      return await write(this.redis) as T;
+    if (ttl != null && !Number.isSafeInteger(ttl)) {
+      throw new Error(`The ttl must be an integer number of seconds, got ${ttl}`);
     }
 
-    if (!Number.isInteger(ttl)) {
-      throw new Error(`The ttl must be an integer number of seconds, got ${ttl}`);
+    if (ttl == null || ttl <= 0) {
+      return await write(this.redis) as T;
     }
 
     const multi = this.redis.multi();
     write(multi);
-    const results = await multi.expire(key, ttl).exec();
+
+    let results: [Error | null, unknown][] | null;
+    try {
+      results = await multi.expire(key, ttl).exec();
+    } catch (error) {
+      // EXECABORT hides the reason a command was rejected while queued (e.g. OOM); ioredis keeps it in previousErrors
+      const previousError = (error as { previousErrors?: Error[] })?.previousErrors?.[0];
+      throw previousError ?? error;
+    }
+
     if (!results) {
       throw new Error('The redis transaction was aborted');
     }

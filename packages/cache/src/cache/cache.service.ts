@@ -522,7 +522,7 @@ export class CacheService {
 
   /**
    * Adds the values to the set in redis and sets its ttl in the same transaction.
-   * The ttl, in seconds, must be a positive integer and is refreshed on every call.
+   * The ttl, in seconds, must be a positive integer and is refreshed on every write.
    */
   async setAddRemoteWithTtl(key: string, values: string[], ttl: number): Promise<number> {
     return await this.redisCacheService.saddWithTtl(key, values, ttl);

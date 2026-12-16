@@ -165,7 +165,7 @@ describe('RedisCacheService writes with ttl', () => {
     { name: 'hincrby', run: (s, ttl) => s.hincrby('hash', 'field', 3, ttl), command: ['hincrby', 'hash', 'field', 3], direct: 'hincrby', result: 3 },
     { name: 'zadd', run: (s, ttl) => s.zadd('key', 'member', 7, ['NX'], ttl), command: ['zadd', 'key', 'NX', 7, 'member'], direct: 'zadd', result: 1 },
     { name: 'zincrby', run: (s, ttl) => s.zincrby('key', 'member', 2, ttl), command: ['zincrby', 'key', 2, 'member'], direct: 'zincrby', result: '2' },
-    { name: 'saddWithTtl', run: (s, ttl) => s.saddWithTtl('key', ['a', 'b'], ttl as number), command: ['sadd', 'key', 'a', 'b'], direct: 'sadd', result: 2 },
+    { name: 'saddWithTtl', run: (s, ttl) => s.saddWithTtl('key', ['a', 'b'], ttl as number), command: ['sadd', 'key', ['a', 'b']], direct: 'sadd', result: 2 },
     { name: 'rpush', run: (s, ttl) => s.rpush('key', ['a', 'b'], ttl), command: ['rpush', 'key', ['a', 'b']], direct: 'rpush', result: undefined },
   ];
 
@@ -200,6 +200,57 @@ describe('RedisCacheService writes with ttl', () => {
     expect(redis.incrby).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    ['increment', (s: RedisCacheService, ttl: any) => s.increment('key', ttl), 'incr'],
+    ['decrement', (s: RedisCacheService, ttl: any) => s.decrement('key', ttl), 'decr'],
+  ] as const)('%s should ignore a negative ttl and keep the key', async (_name, run, direct) => {
+    await run(redisCacheService, -1);
+
+    expect(multi).not.toHaveBeenCalled();
+    expect(redis.expire).not.toHaveBeenCalled();
+    expect(redis[direct]).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([1.5, -1.5, NaN, Infinity, -Infinity, 1e16, '60'])('should reject the ttl %p in increment and decrement before writing', async (ttl) => {
+    await expect(redisCacheService.increment('key', ttl as any)).rejects.toThrow('The ttl must be an integer number of seconds');
+    await expect(redisCacheService.decrement('key', ttl as any)).rejects.toThrow('The ttl must be an integer number of seconds');
+
+    expect(multi).not.toHaveBeenCalled();
+    expect(redis.incr).not.toHaveBeenCalled();
+    expect(redis.decr).not.toHaveBeenCalled();
+  });
+
+  it('should throw the original error when the transaction is discarded with EXECABORT', async () => {
+    const oom = new Error("OOM command not allowed when used memory > 'maxmemory'.");
+    exec.mockRejectedValue(Object.assign(new Error('EXECABORT Transaction discarded because of previous errors.'), { previousErrors: [oom] }));
+
+    await expect(redisCacheService.increment('key', 60)).rejects.toBe(oom);
+  });
+
+  it('should throw the exec error when it has no previous errors', async () => {
+    exec.mockRejectedValue(new Error('connection lost'));
+
+    await expect(redisCacheService.increment('key', 60)).rejects.toThrow('connection lost');
+  });
+
+  it('rpush should throw when a ttl is given and the transaction fails', async () => {
+    exec.mockResolvedValue([[new Error('WRONGTYPE'), null], [null, 1]]);
+
+    await expect(redisCacheService.rpush('key', ['a'], 60)).rejects.toThrow('WRONGTYPE');
+  });
+
+  it('rpush should throw on an invalid ttl', async () => {
+    await expect(redisCacheService.rpush('key', ['a'], 1.5)).rejects.toThrow('The ttl must be an integer number of seconds');
+
+    expect(redis.rpush).not.toHaveBeenCalled();
+  });
+
+  it('rpush should keep logging without throwing when no ttl is given', async () => {
+    redis.rpush.mockRejectedValue(new Error('WRONGTYPE'));
+
+    await expect(redisCacheService.rpush('key', ['a'])).resolves.toBeUndefined();
+  });
+
   it('should reject a ttl that is not an integer before writing', async () => {
     await expect(redisCacheService.incrby('key', 5, 1.5)).rejects.toThrow('The ttl must be an integer number of seconds, got 1.5');
 
@@ -225,7 +276,7 @@ describe('RedisCacheService writes with ttl', () => {
     await expect(redisCacheService.hincrby('hash', 'field', 1, 60)).rejects.toThrow('The redis transaction was aborted');
   });
 
-  it.each([0, -1, 1.5, null as unknown as number])('saddWithTtl should reject the ttl %p before writing', async (ttl) => {
+  it.each([0, -1, 1.5, 1e16, null as unknown as number])('saddWithTtl should reject the ttl %p before writing', async (ttl) => {
     await expect(redisCacheService.saddWithTtl('key', ['a'], ttl)).rejects.toThrow('saddWithTtl requires a positive integer ttl in seconds');
 
     expect(multi).not.toHaveBeenCalled();
