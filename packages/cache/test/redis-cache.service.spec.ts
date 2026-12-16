@@ -192,28 +192,24 @@ describe('RedisCacheService writes with ttl', () => {
     expect(value).toEqual(result);
   });
 
-  it('should ignore a ttl that is not positive', async () => {
-    await redisCacheService.incrby('key', 5, 0);
-    await redisCacheService.incrby('key', 5, -1);
+  it.each(cases.filter(c => c.name !== 'saddWithTtl'))('$name should reject a ttl of 0 or below before writing', async ({ run, direct }) => {
+    await expect(run(redisCacheService, 0)).rejects.toThrow('The ttl must be a positive integer number of seconds, got 0');
+    await expect(run(redisCacheService, -1)).rejects.toThrow('The ttl must be a positive integer number of seconds, got -1');
 
     expect(multi).not.toHaveBeenCalled();
-    expect(redis.incrby).toHaveBeenCalledTimes(2);
+    expect(redis[direct]).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['increment', (s: RedisCacheService, ttl: any) => s.increment('key', ttl), 'incr'],
-    ['decrement', (s: RedisCacheService, ttl: any) => s.decrement('key', ttl), 'decr'],
-  ] as const)('%s should ignore a negative ttl and keep the key', async (_name, run, direct) => {
-    await run(redisCacheService, -1);
+  it('should write without a ttl when the ttl is undefined', async () => {
+    await redisCacheService.incrby('key', 5, undefined);
 
     expect(multi).not.toHaveBeenCalled();
-    expect(redis.expire).not.toHaveBeenCalled();
-    expect(redis[direct]).toHaveBeenCalledTimes(1);
+    expect(redis.incrby).toHaveBeenCalledWith('key', 5);
   });
 
   it.each([1.5, -1.5, NaN, Infinity, -Infinity, 1e16, '60'])('should reject the ttl %p in increment and decrement before writing', async (ttl) => {
-    await expect(redisCacheService.increment('key', ttl as any)).rejects.toThrow('The ttl must be an integer number of seconds');
-    await expect(redisCacheService.decrement('key', ttl as any)).rejects.toThrow('The ttl must be an integer number of seconds');
+    await expect(redisCacheService.increment('key', ttl as any)).rejects.toThrow('The ttl must be a positive integer number of seconds');
+    await expect(redisCacheService.decrement('key', ttl as any)).rejects.toThrow('The ttl must be a positive integer number of seconds');
 
     expect(multi).not.toHaveBeenCalled();
     expect(redis.incr).not.toHaveBeenCalled();
@@ -240,7 +236,7 @@ describe('RedisCacheService writes with ttl', () => {
   });
 
   it('rpush should throw on an invalid ttl', async () => {
-    await expect(redisCacheService.rpush('key', ['a'], 1.5)).rejects.toThrow('The ttl must be an integer number of seconds');
+    await expect(redisCacheService.rpush('key', ['a'], 1.5)).rejects.toThrow('The ttl must be a positive integer number of seconds');
 
     expect(redis.rpush).not.toHaveBeenCalled();
   });
@@ -252,7 +248,7 @@ describe('RedisCacheService writes with ttl', () => {
   });
 
   it('should reject a ttl that is not an integer before writing', async () => {
-    await expect(redisCacheService.incrby('key', 5, 1.5)).rejects.toThrow('The ttl must be an integer number of seconds, got 1.5');
+    await expect(redisCacheService.incrby('key', 5, 1.5)).rejects.toThrow('The ttl must be a positive integer number of seconds, got 1.5');
 
     expect(multi).not.toHaveBeenCalled();
     expect(redis.incrby).not.toHaveBeenCalled();

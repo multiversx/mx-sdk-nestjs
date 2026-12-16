@@ -1135,9 +1135,9 @@ export class RedisCacheService {
   /**
    * Runs a write command, and when a positive ttl is given, runs it together with EXPIRE
    * in one MULTI/EXEC transaction, so the key can never be left without an expiration.
-   * The expiration is applied on every write (sliding). Without a ttl, or with a ttl of 0 or below,
-   * the command runs alone and the key's current expiration is left unchanged. A ttl that is not
-   * a safe integer (including a string) throws before writing.
+   * The expiration is applied on every write (sliding). Without a ttl (null or undefined), the command
+   * runs alone and the key's current expiration is left unchanged. A ttl that is not a positive safe
+   * integer (0, negative, fractional, a string) throws before writing.
    *
    * `write` must issue exactly one command on the client it receives: the redis client itself
    * without a ttl, or the MULTI transaction with a ttl.
@@ -1150,12 +1150,12 @@ export class RedisCacheService {
     ttl: number | null | undefined,
     write: (client: Redis | ChainableCommander) => unknown,
   ): Promise<T> {
-    if (ttl != null && !Number.isSafeInteger(ttl)) {
-      throw new Error(`The ttl must be an integer number of seconds, got ${ttl}`);
+    if (ttl == null) {
+      return await write(this.redis) as T;
     }
 
-    if (ttl == null || ttl <= 0) {
-      return await write(this.redis) as T;
+    if (!Number.isSafeInteger(ttl) || ttl <= 0) {
+      throw new Error(`The ttl must be a positive integer number of seconds, got ${ttl}`);
     }
 
     const multi = this.redis.multi();

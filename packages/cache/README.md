@@ -205,7 +205,7 @@ export class ConfigService {
 
 #### Optional ttl on write methods
 
-`increment`, `decrement`, `incrby`, `hset`, `hsetMany`, `hincrby`, `zadd`, `zincrby` and `rpush` accept an optional trailing `ttl` in seconds. When it is positive, the write and `EXPIRE` run in one `MULTI/EXEC` transaction, so the key can never be left without an expiration, and the expiration is refreshed on every write (sliding). Without a ttl, or with `0` or below, the command runs alone and the key's current expiration is left unchanged, so a new key is created without one. A ttl that is not an integer, including a string, throws before writing. Redis transactions do not roll back: if the write fails at execution time (for example `WRONGTYPE`), `EXPIRE` still applies to the existing key.
+`increment`, `decrement`, `incrby`, `hset`, `hsetMany`, `hincrby`, `zadd`, `zincrby` and `rpush` accept an optional trailing `ttl` in seconds. When it is positive, the write and `EXPIRE` run in one `MULTI/EXEC` transaction, so the key can never be left without an expiration, and the expiration is refreshed on every write (sliding). Without a ttl (`null` or omitted), the command runs alone and the key's current expiration is left unchanged, so a new key is created without one. A ttl that is not a positive integer (`0`, negative, fractional, a string) throws before writing. Unlike `set`, which skips the write when the ttl is `0` or below, these methods throw, since they cannot skip a write and still return its result. Redis transactions do not roll back: if the write fails at execution time (for example `WRONGTYPE`), `EXPIRE` still applies to the existing key.
 
 **Note:** These are just some of the methods available in the `RedisCacheService` class.
 
