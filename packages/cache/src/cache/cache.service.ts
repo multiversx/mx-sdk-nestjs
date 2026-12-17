@@ -617,7 +617,7 @@ export class CacheService {
         })
       );
     }
-    await this.redisCacheService.asyncMulti(sets);
+    await this.redisCacheService.multiOrThrow(sets);
   }
 
   async batchApplyAll<TIN, TOUT>(
@@ -726,7 +726,7 @@ export class CacheService {
     }
 
     const dels = keys.map(key => ['del', key]);
-    await this.redisCacheService.asyncMulti(dels);
+    await this.redisCacheService.multiOrThrow(dels);
   }
 
   private executeWithPendingPromise<T>(

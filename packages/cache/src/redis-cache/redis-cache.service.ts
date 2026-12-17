@@ -3,6 +3,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { MetricsService, PerformanceProfiler } from '@multiversx/sdk-nestjs-monitoring';
 import { OriginLogger } from '@multiversx/sdk-nestjs-common';
 import { REDIS_CLIENT_TOKEN } from '@multiversx/sdk-nestjs-redis';
+import { RedisCommand, RedisCommandError, RedisTransactionError } from './redis.transaction.error';
 
 @Injectable()
 export class RedisCacheService {
@@ -224,7 +225,7 @@ export class RedisCacheService {
           return ['set', key, JSON.stringify(values[index]), 'EX', ttl.toString()];
         });
       }
-      await this.asyncMulti(commands);
+      await this.multiOrThrow(commands);
     } catch (error) {
       if (error instanceof Error) {
         this.logger.error('RedisCache - An error occurred while trying to set many in redis cache.', {
@@ -307,7 +308,7 @@ export class RedisCacheService {
         });
       });
 
-      await this.asyncMulti(dels);
+      await this.multiOrThrow(dels);
     } catch (error) {
       if (error instanceof Error) {
         this.logger.error('An error occurred while trying to delete from redis cache by pattern.', {
@@ -1091,29 +1092,52 @@ export class RedisCacheService {
   }
 
   /**
-   * Runs `commands` in one MULTI/EXEC and returns their results. Unlike `asyncMulti`, which returns `[error, result]`
-   * pairs to inspect, it throws the first command error (or, for a transaction discarded with EXECABORT, the error
-   * that made Redis discard it).
+   * Runs `commands` in one MULTI/EXEC and returns their results. Throws a `RedisTransactionError` listing every failed
+   * command when any of them fails, or when the transaction is discarded (EXECABORT, e.g. OOM): Redis has no rollback,
+   * so the commands that did not fail stay applied. Redis runs the whole transaction at once: a very large one delays
+   * every other client while it runs. An empty list returns `[]` without calling Redis.
    */
-  async multiOrThrow(commands: any[][]): Promise<unknown[]> {
-    let replies: [Error | null, unknown][] | null;
-    try {
-      replies = await this.asyncMulti(commands);
-    } catch (error) {
-      const previousError = (error as { previousErrors?: Error[] })?.previousErrors?.[0];
-      throw previousError ?? error;
+  async multiOrThrow<TResults extends unknown[] = unknown[]>(commands: RedisCommand[]): Promise<TResults> {
+    if (commands.length === 0) {
+      return [] as unknown as TResults;
     }
 
-    if (!replies) {
-      throw new Error('The redis transaction was aborted');
-    }
+    return await this.runCommand('MULTI', { commandsCount: commands.length, firstCommand: commands[0][0] }, async () => {
+      let replies: [Error | null, unknown][] | null;
+      try {
+        replies = await this.redis.multi(commands).exec();
+      } catch (error) {
+        // EXECABORT: ioredis keeps the errors of the commands refused while queued, without their position
+        const previousErrors = (error as { previousErrors?: Error[] })?.previousErrors;
+        if (previousErrors && previousErrors.length > 0) {
+          throw new RedisTransactionError(previousErrors.map(previousError => ({ error: previousError })), [], true, commands.length);
+        }
 
-    const failed = replies.find(([error]) => error);
-    if (failed) {
-      throw failed[0];
-    }
+        throw error;
+      }
 
-    return replies.map(([, result]) => result);
+      if (!replies) {
+        throw new RedisTransactionError([], [], true, commands.length);
+      }
+
+      const results: unknown[] = new Array(replies.length);
+      const errors: RedisCommandError[] = [];
+      for (let index = 0; index < replies.length; index++) {
+        const [error, result] = replies[index];
+        if (error) {
+          errors.push({ index, command: String(commands[index][0]).toUpperCase(), error });
+          results[index] = null;
+        } else {
+          results[index] = result;
+        }
+      }
+
+      if (errors.length > 0) {
+        throw new RedisTransactionError(errors, results, false, commands.length);
+      }
+
+      return results as TResults;
+    });
   }
 
   /** Adds the elements to the HyperLogLog at `key` (created when missing); returns 1 when its estimate changed. */
@@ -1182,6 +1206,10 @@ export class RedisCacheService {
     }
   }
 
+  /**
+   * @deprecated Use `multiOrThrow`: this returns `[error, result]` pairs and does not throw when a command fails, so a
+   * failed write goes unnoticed unless every pair is checked.
+   */
   asyncMulti = async (commands: any[]) => {
     const profiler = new PerformanceProfiler();
     const multi = this.redis.multi(commands);

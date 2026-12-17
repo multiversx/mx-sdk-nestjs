@@ -1,6 +1,7 @@
 import Redis from 'ioredis';
 import { MetricsService } from '@multiversx/sdk-nestjs-monitoring';
 import { RedisCacheService } from '../src/redis-cache/redis-cache.service';
+import { RedisTransactionError } from '../src/redis-cache/redis.transaction.error';
 
 describe('RedisCacheService', () => {
   let exec: jest.Mock;
@@ -152,24 +153,70 @@ describe('RedisCacheService multiOrThrow and typed commands', () => {
       expect(setRedisDuration.mock.calls[0][1]).toBeGreaterThan(0);
     });
 
-    it('throws the first command error', async () => {
-      const wrongType = new Error('WRONGTYPE');
-      exec.mockResolvedValue([[null, 'OK'], [wrongType, null], [new Error('other'), null]]);
+    it('throws every failed command, keeping the results of the others', async () => {
+      const wrongType = new Error('WRONGTYPE Operation against a key holding the wrong kind of value');
+      const invalidTtl = new Error('ERR invalid expire time in \'set\' command');
+      exec.mockResolvedValue([[null, 'OK'], [wrongType, null], [invalidTtl, null]]);
+      const logError = jest.spyOn((redisCacheService as any).logger, 'error').mockImplementation(() => { });
 
-      await expect(redisCacheService.multiOrThrow([['a'], ['b'], ['c']])).rejects.toBe(wrongType);
+      const error = await redisCacheService.multiOrThrow([['set', 'a', '1'], ['sadd', 'a', 'x'], ['set', 'b', '1', 'EX', 0]]).catch(error => error);
+
+      expect(error).toBeInstanceOf(RedisTransactionError);
+      expect(error.message).toBe(`2 of 3 commands failed in the redis transaction, first #1 SADD: ${wrongType.message}`);
+      expect(error.errors).toEqual([{ index: 1, command: 'SADD', error: wrongType }, { index: 2, command: 'SET', error: invalidTtl }]);
+      expect(error.results).toEqual(['OK', null, null]);
+      expect(error.aborted).toBe(false);
+      expect(error.cause).toBe(wrongType);
+      expect(logError).toHaveBeenCalledWith('An error occurred while trying to multi in redis.', expect.objectContaining({ commandsCount: 3, firstCommand: 'set' }));
     });
 
-    it('throws the cause of an EXECABORT', async () => {
-      const oom = new Error('OOM command not allowed');
+    it('throws the errors of an EXECABORT as an aborted transaction', async () => {
+      const oom = new Error('OOM command not allowed when used memory > \'maxmemory\'');
       exec.mockRejectedValue(Object.assign(new Error('EXECABORT Transaction discarded because of previous errors.'), { previousErrors: [oom] }));
+      jest.spyOn((redisCacheService as any).logger, 'error').mockImplementation(() => { });
 
-      await expect(redisCacheService.multiOrThrow([['set', 'a', '1']])).rejects.toBe(oom);
+      const error = await redisCacheService.multiOrThrow([['set', 'a', '1']]).catch(error => error);
+
+      expect(error).toBeInstanceOf(RedisTransactionError);
+      expect(error.aborted).toBe(true);
+      expect(error.errors).toEqual([{ error: oom }]);
+      expect(error.cause).toBe(oom);
+      expect(error.message).toBe(`The redis transaction was aborted, no command ran: ${oom.message}`);
     });
 
-    it('throws when the transaction is aborted', async () => {
-      exec.mockResolvedValue(null);
+    it('rethrows a connection error as is', async () => {
+      const closed = new Error('Connection is closed.');
+      exec.mockRejectedValue(closed);
+      jest.spyOn((redisCacheService as any).logger, 'error').mockImplementation(() => { });
 
-      await expect(redisCacheService.multiOrThrow([['set', 'a', '1']])).rejects.toThrow('The redis transaction was aborted');
+      await expect(redisCacheService.multiOrThrow([['set', 'a', '1']])).rejects.toBe(closed);
+    });
+
+    it('throws when the transaction is aborted without an answer', async () => {
+      exec.mockResolvedValue(null);
+      jest.spyOn((redisCacheService as any).logger, 'error').mockImplementation(() => { });
+
+      const error = await redisCacheService.multiOrThrow([['set', 'a', '1']]).catch(error => error);
+
+      expect(error).toBeInstanceOf(RedisTransactionError);
+      expect(error.aborted).toBe(true);
+      expect(error.message).toBe('The redis transaction was aborted, no command ran');
+    });
+
+    it('setMany logs a failed command instead of losing it silently', async () => {
+      exec.mockResolvedValue([[null, 'OK'], [new Error('ERR invalid expire time in \'set\' command'), null]]);
+      const logError = jest.spyOn((redisCacheService as any).logger, 'error').mockImplementation(() => { });
+
+      await expect(redisCacheService.setMany(['a', 'b'], [1, 2], 60)).resolves.toBeUndefined();
+
+      expect(logError).toHaveBeenCalledWith('RedisCache - An error occurred while trying to set many in redis cache.', expect.objectContaining({
+        error: expect.stringContaining('1 of 2 commands failed in the redis transaction, first #1 SET'),
+      }));
+    });
+
+    it('returns [] for no commands without calling redis', async () => {
+      await expect(redisCacheService.multiOrThrow([])).resolves.toEqual([]);
+      expect(redis.multi).not.toHaveBeenCalled();
     });
   });
 
