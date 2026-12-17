@@ -1159,23 +1159,6 @@ export class RedisCacheService {
     return await this.runCommand('SSCAN', { key, cursor }, () => this.redis.sscan(key, cursor, ...(args as ['MATCH', string])));
   }
 
-  /**
-   * Iterates the keys matching `pattern` with SCAN, yielding each non-empty page. Unlike `scan` and `keys`, it does not
-   * load every key in memory at once nor block Redis. `count` is the SCAN hint of keys looked at per page.
-   * Like `scan`, it works on raw keys: on a client with a `keyPrefix`, the pattern must include the prefix and the yielded
-   * keys include it, so they must be stripped of it before being passed to methods that prefix their keys (e.g. `unlink`).
-   */
-  async *scanKeys(pattern: string, count: number = 1000): AsyncGenerator<string[]> {
-    let cursor = '0';
-    do {
-      const [nextCursor, keys] = await this.runCommand('SCAN', { pattern, cursor }, () => this.redis.scan(cursor, 'MATCH', pattern, 'COUNT', count));
-      cursor = nextCursor;
-      if (keys.length > 0) {
-        yield keys;
-      }
-    } while (cursor !== '0');
-  }
-
   /** Log context of a key list: its size and first key, not every key (lists can hold thousands). */
   private keysContext(keys: string[]): Record<string, unknown> {
     return { keysCount: keys.length, firstKey: keys[0] };

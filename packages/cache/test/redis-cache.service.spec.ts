@@ -138,7 +138,6 @@ describe('RedisCacheService multiOrThrow and typed commands', () => {
       pfmerge: jest.fn().mockResolvedValue('OK'),
       unlink: jest.fn().mockResolvedValue(2),
       sscan: jest.fn().mockResolvedValue(['5', ['a', 'b']]),
-      scan: jest.fn(),
     };
     redisCacheService = new RedisCacheService(redis as unknown as Redis, { setRedisDuration } as unknown as MetricsService);
   });
@@ -202,25 +201,6 @@ describe('RedisCacheService multiOrThrow and typed commands', () => {
       await expect(redisCacheService.sscan('set', 0, { match: 'erd*', count: 100 })).resolves.toEqual(['5', ['a', 'b']]);
       await redisCacheService.sscan('set', '5');
       expect(redis.sscan.mock.calls).toEqual([['set', 0, 'MATCH', 'erd*', 'COUNT', 100], ['set', '5']]);
-    });
-
-    it('scanKeys yields the non-empty pages until the cursor is back to 0', async () => {
-      redis.scan
-        .mockResolvedValueOnce(['3', ['a', 'b']])
-        .mockResolvedValueOnce(['7', []])
-        .mockResolvedValueOnce(['0', ['c']]);
-
-      const pages: string[][] = [];
-      for await (const keys of redisCacheService.scanKeys('prefix:*', 50)) {
-        pages.push(keys);
-      }
-
-      expect(pages).toEqual([['a', 'b'], ['c']]);
-      expect(redis.scan.mock.calls).toEqual([
-        ['0', 'MATCH', 'prefix:*', 'COUNT', 50],
-        ['3', 'MATCH', 'prefix:*', 'COUNT', 50],
-        ['7', 'MATCH', 'prefix:*', 'COUNT', 50],
-      ]);
     });
 
     it('logs and rethrows a command error, logging the key count instead of every key', async () => {
