@@ -1,10 +1,12 @@
 import { BadRequestException, forwardRef, Inject, Injectable, Logger } from "@nestjs/common";
-import { ApiService } from "@multiversx/sdk-nestjs-http";
+import { ApiService, ApiSettings } from "@multiversx/sdk-nestjs-http";
 import { MetricsService, ElasticMetricType, PerformanceProfiler } from "@multiversx/sdk-nestjs-monitoring";
 import { ElasticQuery } from "./entities/elastic.query";
 import { ElasticModuleOptions } from "./entities/elastic.module.options";
 import { ElasticSearchAfterOptions } from "./entities/elastic.search.after.options";
 import { ElasticSearchAfterResult } from "./entities/elastic.search.after.result";
+import { ElasticAggregationOptions, ElasticCountOptions, ElasticDateHistogramBucket, ElasticDateHistogramOptions } from "./entities/elastic.request.options";
+import { ElasticPartialResultsError } from "./entities/elastic.partial.results.error";
 
 const SEARCH_AFTER_DEFAULT_PAGE_SIZE = 1000;
 
@@ -20,20 +22,159 @@ export class ElasticService {
     private readonly metricsService: MetricsService,
   ) { }
 
-  async getCount(collection: string, elasticQuery: ElasticQuery | undefined = undefined) {
-    const url = `${this.options.url}/${collection}/_count`;
+  /**
+   * `_count` of the documents matching `elasticQuery` in `collection` (one index, or several as an array).
+   * By default a partial count (failed shards, timeout) is returned as is; pass `throwOnPartial: true` to throw instead.
+   */
+  async getCount(collection: string | string[], elasticQuery: ElasticQuery | undefined = undefined, options?: ElasticCountOptions) {
+    const index = this.toIndex(collection);
+    const url = `${this.options.url}/${index}/_count`;
 
     const profiler = new PerformanceProfiler();
 
-    const result: any = await this.post(url, elasticQuery?.toJson());
+    const result: any = await this.post(url, elasticQuery?.toJson(), options?.settings);
 
     profiler.stop();
 
-    this.metricsService.setElasticDuration(collection, ElasticMetricType.count, profiler.duration);
+    this.metricsService.setElasticDuration(index, ElasticMetricType.count, profiler.duration);
+
+    if (options?.throwOnPartial) {
+      this.assertComplete(index, result.data);
+    }
 
     const count = result.data.count;
 
     return count;
+  }
+
+  /**
+   * Runs `aggregations` (the `aggs` of a `_search` body) on the documents matching `elasticQuery`, without returning hits,
+   * and returns the `aggregations` of the answer. Throws an `ElasticPartialResultsError` on failed shards or a timeout,
+   * unless `allowPartialResults` is set.
+   */
+  async aggregate<TAggregations = Record<string, any>>(
+    collection: string | string[],
+    aggregations: Record<string, any>,
+    elasticQuery?: ElasticQuery,
+    options?: ElasticAggregationOptions,
+  ): Promise<TAggregations> {
+    const index = this.toIndex(collection);
+    const allowPartialResults = options?.allowPartialResults ?? false;
+    const url = `${this.options.url}/${index}/_search?allow_partial_search_results=${allowPartialResults}`;
+
+    const body: Record<string, any> = {
+      size: 0,
+      track_total_hits: false,
+      aggs: aggregations,
+    };
+    if (elasticQuery) {
+      body.query = elasticQuery.toJson().query;
+    }
+
+    const profiler = new PerformanceProfiler();
+
+    const result: any = await this.post(url, body, options?.settings);
+
+    profiler.stop();
+
+    this.metricsService.setElasticDuration(index, ElasticMetricType.count, profiler.duration);
+
+    if (!allowPartialResults) {
+      this.assertComplete(index, result.data);
+    }
+
+    return result.data?.aggregations ?? {};
+  }
+
+  /** Approximate number of distinct values of `field` (`cardinality` aggregation). */
+  async getCardinality(collection: string | string[], field: string, elasticQuery?: ElasticQuery, options?: ElasticAggregationOptions): Promise<number> {
+    const aggregations = await this.aggregate<{ result?: { value: number | null } }>(collection, { result: { cardinality: { field } } }, elasticQuery, options);
+    return Number(aggregations.result?.value ?? 0);
+  }
+
+  /** Sum of `field` over the matching documents (`sum` aggregation). */
+  async getSum(collection: string | string[], field: string, elasticQuery?: ElasticQuery, options?: ElasticAggregationOptions): Promise<number> {
+    const aggregations = await this.aggregate<{ result?: { value: number | null } }>(collection, { result: { sum: { field } } }, elasticQuery, options);
+    return Number(aggregations.result?.value ?? 0);
+  }
+
+  /**
+   * Number of documents matching each query, keyed like `queries`, with one `_search` (`filters` aggregation) instead of one
+   * `_count` per query. A query is an `ElasticQuery` or a raw query clause (e.g. `{ range: { timestamp: { gte: 0 } } }`).
+   */
+  async getCounts<TKey extends string>(
+    collection: string | string[],
+    queries: Record<TKey, ElasticQuery | Record<string, any>>,
+    options?: ElasticAggregationOptions,
+  ): Promise<Record<TKey, number>> {
+    const filters: Record<string, any> = {};
+    for (const [key, query] of Object.entries(queries)) {
+      filters[key] = query instanceof ElasticQuery ? query.toJson().query : query;
+    }
+
+    const aggregations = await this.aggregate<{ counts?: { buckets: Record<string, { doc_count: number }> } }>(
+      collection, { counts: { filters: { filters } } }, undefined, options,
+    );
+
+    const buckets = aggregations.counts?.buckets ?? {};
+    const counts = {} as Record<TKey, number>;
+    for (const key of Object.keys(queries) as TKey[]) {
+      const bucket = buckets[key];
+      if (!bucket) {
+        throw new Error(`Elastic counts on '${this.toIndex(collection)}' have no bucket '${key}'`);
+      }
+
+      counts[key] = Number(bucket.doc_count);
+    }
+
+    return counts;
+  }
+
+  /** Number of matching documents per interval of the date `field` (`date_histogram` aggregation), in ascending order. */
+  async getDateHistogram(
+    collection: string | string[],
+    field: string,
+    elasticQuery: ElasticQuery | undefined,
+    options: ElasticDateHistogramOptions,
+  ): Promise<ElasticDateHistogramBucket[]> {
+    if (!options.calendarInterval === !options.fixedInterval) {
+      throw new Error('getDateHistogram requires exactly one of calendarInterval and fixedInterval');
+    }
+
+    const histogram: Record<string, any> = {
+      field,
+      min_doc_count: options.minDocCount ?? 0,
+    };
+    if (options.calendarInterval) {
+      histogram.calendar_interval = options.calendarInterval;
+    } else {
+      histogram.fixed_interval = options.fixedInterval;
+    }
+    if (options.timeZone) {
+      histogram.time_zone = options.timeZone;
+    }
+
+    const aggregations = await this.aggregate<{ histogram?: { buckets: { key: number, key_as_string?: string, doc_count: number }[] } }>(
+      collection, { histogram: { date_histogram: histogram } }, elasticQuery, options,
+    );
+
+    return (aggregations.histogram?.buckets ?? []).map(bucket => ({
+      key: bucket.key,
+      keyAsString: bucket.key_as_string,
+      count: Number(bucket.doc_count),
+    }));
+  }
+
+  private toIndex(collection: string | string[]): string {
+    return Array.isArray(collection) ? collection.join(',') : collection;
+  }
+
+  private assertComplete(index: string, response: { _shards?: { failed?: number }, timed_out?: boolean } | undefined): void {
+    const failedShards = response?._shards?.failed ?? 0;
+    const timedOut = response?.timed_out === true;
+    if (failedShards > 0 || timedOut) {
+      throw new ElasticPartialResultsError(index, failedShards, timedOut);
+    }
   }
 
   async getItem(collection: string, key: string, identifier: string) {
@@ -360,7 +501,11 @@ export class ElasticService {
     return await this.apiService.get(url);
   }
 
-  public async post(url: string, body: any) {
+  public async post(url: string, body: any, settings?: ApiSettings) {
+    if (settings) {
+      return await this.apiService.post(url, body, settings);
+    }
+
     return await this.apiService.post(url, body);
   }
 
