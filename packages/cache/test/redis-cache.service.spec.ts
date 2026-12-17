@@ -1,4 +1,5 @@
 import Redis from 'ioredis';
+import { EventEmitter } from 'events';
 import { MetricsService } from '@multiversx/sdk-nestjs-monitoring';
 import { RedisCacheService } from '../src/redis-cache/redis-cache.service';
 import { RedisTransactionError } from '../src/redis-cache/redis.transaction.error';
@@ -203,15 +204,43 @@ describe('RedisCacheService multiOrThrow and typed commands', () => {
       expect(error.message).toBe('The redis transaction was aborted, no command ran');
     });
 
-    it('setMany logs a failed command instead of losing it silently', async () => {
-      exec.mockResolvedValue([[null, 'OK'], [new Error('ERR invalid expire time in \'set\' command'), null]]);
+    it('setMany logs a failed command once instead of losing it silently', async () => {
+      exec.mockResolvedValue([[null, 'OK'], [new Error('ERR value is not an integer or out of range'), null]]);
       const logError = jest.spyOn((redisCacheService as any).logger, 'error').mockImplementation(() => { });
 
       await expect(redisCacheService.setMany(['a', 'b'], [1, 2], 60)).resolves.toBeUndefined();
 
+      expect(logError).toHaveBeenCalledTimes(1);
       expect(logError).toHaveBeenCalledWith('RedisCache - An error occurred while trying to set many in redis cache.', expect.objectContaining({
         error: expect.stringContaining('1 of 2 commands failed in the redis transaction, first #1 SET'),
       }));
+    });
+
+    it.each([0, -5, NaN])('setMany does not cache, nor call redis, for the ttl %p', async (ttl) => {
+      const logError = jest.spyOn((redisCacheService as any).logger, 'error').mockImplementation(() => { });
+
+      await redisCacheService.setMany(['a'], [1], ttl);
+
+      expect(redis.multi).not.toHaveBeenCalled();
+      expect(logError).not.toHaveBeenCalled();
+    });
+
+    it('deleteByPattern unlinks the scanned keys in batches of 1000', async () => {
+      const keys = Array.from({ length: 2500 }, (_, index) => `key-${index}`);
+      const stream = new EventEmitter();
+      redis.scanStream = jest.fn().mockReturnValue(stream);
+      redis.unlink.mockResolvedValue(1);
+
+      const deleting = redisCacheService.deleteByPattern('key-*');
+      stream.emit('data', keys.slice(0, 1200));
+      stream.emit('data', keys.slice(1200));
+      stream.emit('end');
+      await deleting;
+
+      expect(redis.scanStream).toHaveBeenCalledWith({ match: 'key-*', count: 1000 });
+      expect(redis.unlink.mock.calls.map(([batch]) => batch.length)).toEqual([1000, 1000, 500]);
+      expect(redis.unlink.mock.calls.flatMap(([batch]) => batch)).toEqual(keys);
+      expect(redis.multi).not.toHaveBeenCalled();
     });
 
     it('returns [] for no commands without calling redis', async () => {

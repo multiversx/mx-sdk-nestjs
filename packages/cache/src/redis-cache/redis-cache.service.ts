@@ -1,12 +1,13 @@
 import Redis from 'ioredis';
 import { Inject, Injectable } from '@nestjs/common';
 import { MetricsService, PerformanceProfiler } from '@multiversx/sdk-nestjs-monitoring';
-import { OriginLogger } from '@multiversx/sdk-nestjs-common';
+import { BatchUtils, OriginLogger } from '@multiversx/sdk-nestjs-common';
 import { REDIS_CLIENT_TOKEN } from '@multiversx/sdk-nestjs-redis';
 import { RedisCommand, RedisCommandError, RedisTransactionError } from './redis.transaction.error';
 
 @Injectable()
 export class RedisCacheService {
+  private static readonly DELETE_BATCH_SIZE = 1000;
   private readonly logger = new OriginLogger(RedisCacheService.name);
 
   constructor(
@@ -208,6 +209,11 @@ export class RedisCacheService {
     ttl: number,
     cacheNullable: boolean = true,
   ): Promise<void> {
+    // a ttl <= 0 means "do not cache", like `set`; Redis would refuse it (`ERR invalid expire time`)
+    if (!(ttl > 0)) {
+      return;
+    }
+
     const performanceProfiler = new PerformanceProfiler();
     try {
       let commands = [];
@@ -225,7 +231,7 @@ export class RedisCacheService {
           return ['set', key, JSON.stringify(values[index]), 'EX', ttl.toString()];
         });
       }
-      await this.multiOrThrow(commands);
+      await this.execMultiOrThrow(commands);
     } catch (error) {
       if (error instanceof Error) {
         this.logger.error('RedisCache - An error occurred while trying to set many in redis cache.', {
@@ -293,22 +299,28 @@ export class RedisCacheService {
     try {
       const stream = this.redis.scanStream({
         match: keyPattern,
-        count: 10,
+        count: 1000,
       });
-      const dels: [][] = await new Promise((resolve, reject) => {
-        let delKeys: [][] = [];
-        stream.on('data', function (resultKeys) {
-          delKeys = [...delKeys, ...resultKeys.map((key: string) => ['del', key])];
+      const keys: string[] = await new Promise((resolve, reject) => {
+        const foundKeys: string[] = [];
+        stream.on('data', (resultKeys: string[]) => {
+          for (const key of resultKeys) {
+            foundKeys.push(key);
+          }
         });
         stream.on('end', () => {
-          resolve(delKeys);
+          resolve(foundKeys);
         });
         stream.on('error', (err) => {
           reject(err);
         });
       });
 
-      await this.multiOrThrow(dels);
+      // UNLINK frees the memory in the background, and batches keep each command short: a single MULTI deleting every
+      // matched key would block Redis until it is done
+      for (const batch of BatchUtils.splitArrayIntoChunks(keys, RedisCacheService.DELETE_BATCH_SIZE)) {
+        await this.redis.unlink(batch);
+      }
     } catch (error) {
       if (error instanceof Error) {
         this.logger.error('An error occurred while trying to delete from redis cache by pattern.', {
@@ -1102,42 +1114,49 @@ export class RedisCacheService {
       return [] as unknown as TResults;
     }
 
-    return await this.runCommand('MULTI', { commandsCount: commands.length, firstCommand: commands[0][0] }, async () => {
-      let replies: [Error | null, unknown][] | null;
-      try {
-        replies = await this.redis.multi(commands).exec();
-      } catch (error) {
-        // EXECABORT: ioredis keeps the errors of the commands refused while queued, without their position
-        const previousErrors = (error as { previousErrors?: Error[] })?.previousErrors;
-        if (previousErrors && previousErrors.length > 0) {
-          throw new RedisTransactionError(previousErrors.map(previousError => ({ error: previousError })), [], true, commands.length);
-        }
+    return await this.runCommand('MULTI', { commandsCount: commands.length, firstCommand: commands[0][0] }, () => this.execMultiOrThrow<TResults>(commands));
+  }
 
-        throw error;
+  /** `multiOrThrow` without its log and metric, for the methods that log their failures themselves. */
+  private async execMultiOrThrow<TResults extends unknown[] = unknown[]>(commands: RedisCommand[]): Promise<TResults> {
+    if (commands.length === 0) {
+      return [] as unknown as TResults;
+    }
+
+    let replies: [Error | null, unknown][] | null;
+    try {
+      replies = await this.redis.multi(commands).exec();
+    } catch (error) {
+      // EXECABORT: ioredis keeps the errors of the commands refused while queued, without their position
+      const previousErrors = (error as { previousErrors?: Error[] })?.previousErrors;
+      if (previousErrors && previousErrors.length > 0) {
+        throw new RedisTransactionError(previousErrors.map(previousError => ({ error: previousError })), [], true, commands.length);
       }
 
-      if (!replies) {
-        throw new RedisTransactionError([], [], true, commands.length);
-      }
+      throw error;
+    }
 
-      const results: unknown[] = new Array(replies.length);
-      const errors: RedisCommandError[] = [];
-      for (let index = 0; index < replies.length; index++) {
-        const [error, result] = replies[index];
-        if (error) {
-          errors.push({ index, command: String(commands[index][0]).toUpperCase(), error });
-          results[index] = null;
-        } else {
-          results[index] = result;
-        }
-      }
+    if (!replies) {
+      throw new RedisTransactionError([], [], true, commands.length);
+    }
 
-      if (errors.length > 0) {
-        throw new RedisTransactionError(errors, results, false, commands.length);
+    const results: unknown[] = new Array(replies.length);
+    const errors: RedisCommandError[] = [];
+    for (let index = 0; index < replies.length; index++) {
+      const [error, result] = replies[index];
+      if (error) {
+        errors.push({ index, command: String(commands[index][0]).toUpperCase(), error });
+        results[index] = null;
+      } else {
+        results[index] = result;
       }
+    }
 
-      return results as TResults;
-    });
+    if (errors.length > 0) {
+      throw new RedisTransactionError(errors, results, false, commands.length);
+    }
+
+    return results as TResults;
   }
 
   /** Adds the elements to the HyperLogLog at `key` (created when missing); returns 1 when its estimate changed. */

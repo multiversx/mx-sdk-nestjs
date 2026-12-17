@@ -4,6 +4,7 @@ import { OriginLogger, BatchUtils, PendingExecuter } from '@multiversx/sdk-nestj
 import '@multiversx/sdk-nestjs-common/lib/utils/extensions/array.extensions';
 import { InMemoryCacheService } from '../in-memory-cache/in-memory-cache.service';
 import { RedisCacheService } from '../redis-cache/redis-cache.service';
+import { RedisCommand } from '../redis-cache/redis.transaction.error';
 import { CachingModuleOptions } from '../entities/caching.module.options';
 import { ADDITIONAL_CACHING_OPTIONS } from '../entities/common';
 import { CacheGetOptions } from './cache.get.options';
@@ -596,27 +597,15 @@ export class CacheService {
       }
     }
 
-    const chunks = BatchUtils.splitArrayIntoChunks(
-      keys.map((key, index) => {
-        const element: any = {};
-        element[key] = index;
-        return element;
-      }),
-      25,
-    );
-
-    const sets = [];
-
-    for (const chunk of chunks) {
-      const chunkKeys = chunk.map((element: any) => Object.keys(element)[0]);
-      const chunkValues = chunk.map((element: any) => values[Object.values(element)[0] as number]);
-
-      sets.push(
-        ...chunkKeys.map((key: string, index: number) => {
-          return ['set', key, JSON.stringify(chunkValues[index]), 'ex', ttls[index]];
-        })
-      );
+    // a ttl that is not positive (e.g. NaN when `processTtl` is not configured) means "do not cache": Redis would refuse it
+    const sets: RedisCommand[] = [];
+    for (const [index, key] of keys.entries()) {
+      const ttl = ttls[index];
+      if (ttl > 0) {
+        sets.push(['set', key, JSON.stringify(values[index]), 'ex', ttl]);
+      }
     }
+
     await this.redisCacheService.multiOrThrow(sets);
   }
 
