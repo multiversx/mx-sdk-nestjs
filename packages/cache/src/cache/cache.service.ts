@@ -10,6 +10,7 @@ import { ADDITIONAL_CACHING_OPTIONS } from '../entities/common';
 import { CacheGetOptions } from './cache.get.options';
 
 const REDIS_BATCH_CHUNK_SIZE = 100;
+const REDIS_DEL_BATCH_SIZE = 1000;
 
 @Injectable()
 export class CacheService {
@@ -597,11 +598,12 @@ export class CacheService {
       }
     }
 
-    // a ttl that is not positive (e.g. NaN when `processTtl` is not configured) means "do not cache": Redis would refuse it
+    // a ttl that is not a positive integer (e.g. NaN when `processTtl` is not configured) means "do not cache": Redis
+    // would refuse it
     const sets: RedisCommand[] = [];
     for (const [index, key] of keys.entries()) {
       const ttl = ttls[index];
-      if (ttl > 0) {
+      if (Number.isSafeInteger(ttl) && ttl > 0) {
         sets.push(['set', key, JSON.stringify(values[index]), 'ex', ttl]);
       }
     }
@@ -714,7 +716,8 @@ export class CacheService {
       this.deleteLocal(key);
     }
 
-    const dels = keys.map(key => ['del', key]);
+    // one DEL per batch of keys instead of one per key, still in a single transaction
+    const dels: RedisCommand[] = BatchUtils.splitArrayIntoChunks(keys, REDIS_DEL_BATCH_SIZE).map(batch => ['del', ...batch]);
     await this.redisCacheService.multiOrThrow(dels);
   }
 

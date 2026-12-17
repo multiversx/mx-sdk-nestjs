@@ -25,10 +25,22 @@ describe('CacheService batch writes', () => {
     expect(redisCacheService.multiOrThrow).toHaveBeenCalledWith(keys.map((key, index) => ['set', key, String(index), 'ex', 100 + index]));
   });
 
-  it('batchSet skips the keys whose ttl is not positive', async () => {
-    await cacheService.batchSet(['a', 'b', 'c', 'd'], [1, 2, 3, 4], [60, NaN, 0, -1], false, false);
+  it('batchSet skips the keys whose ttl is not a positive integer', async () => {
+    await cacheService.batchSet(['a', 'b', 'c', 'd', 'e'], [1, 2, 3, 4, 5], [60, NaN, 0, -1, 1.5], false, false);
 
     expect(redisCacheService.multiOrThrow).toHaveBeenCalledWith([['set', 'a', '1', 'ex', 60]]);
+  });
+
+  it('batchDelCache deletes the keys with one DEL per batch of 1000, in one transaction', async () => {
+    const keys = Array.from({ length: 2500 }, (_, index) => `batch-del-${index}`);
+
+    await cacheService.batchDelCache(keys);
+
+    expect(redisCacheService.multiOrThrow).toHaveBeenCalledTimes(1);
+    const dels = redisCacheService.multiOrThrow.mock.calls[0][0] as string[][];
+    expect(dels.map(command => command.length)).toEqual([1001, 1001, 501]);
+    expect(dels.every(command => command[0] === 'del')).toBe(true);
+    expect(dels.flatMap(command => command.slice(1))).toEqual(keys);
   });
 
   it('batchProcessChunk caches the truthy results and skips the falsy ones without a processTtl', async () => {

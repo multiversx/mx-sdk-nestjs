@@ -195,6 +195,12 @@ export class ConfigService {
   - `keys`: An array of keys to retrieve.
 - **Returns:** A `Promise` that resolves to the cached values (`null` if not found) and their remaining time-to-live in seconds, aligned with the input keys and read in a single round-trip. On error, all keys are returned as not found.
 
+#### `multiOrThrow<TResults>(commands: RedisCommand[]): Promise<TResults>`
+
+- **Parameters:**
+  - `commands`: The commands to run in one MULTI/EXEC, e.g. `[['set', 'key', 'value', 'EX', 60], ['incr', 'counter']]`.
+- **Returns:** A `Promise` that resolves to the result of every command. When any command fails, or the transaction is discarded (EXECABORT), it rejects with a `RedisTransactionError` listing every failed command (`errors`), the results of the others (`results`) and whether nothing ran (`aborted`). Redis has no rollback: the commands that did not fail stay applied. It replaces the deprecated `asyncMulti`, which returns `[error, result]` pairs without throwing.
+
 **Note:** These are just some of the methods available in the `RedisCacheService` class.
 
 ## Cache Service

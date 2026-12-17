@@ -1,5 +1,4 @@
 import Redis from 'ioredis';
-import { EventEmitter } from 'events';
 import { MetricsService } from '@multiversx/sdk-nestjs-monitoring';
 import { RedisCacheService } from '../src/redis-cache/redis-cache.service';
 import { RedisTransactionError } from '../src/redis-cache/redis.transaction.error';
@@ -225,21 +224,21 @@ describe('RedisCacheService multiOrThrow and typed commands', () => {
       expect(logError).not.toHaveBeenCalled();
     });
 
-    it('deleteByPattern unlinks the scanned keys in batches of 1000', async () => {
-      const keys = Array.from({ length: 2500 }, (_, index) => `key-${index}`);
-      const stream = new EventEmitter();
-      redis.scanStream = jest.fn().mockReturnValue(stream);
-      redis.unlink.mockResolvedValue(1);
+    it('deleteByPattern deletes each scanned page until the cursor is back to 0', async () => {
+      redis.scan = jest.fn()
+        .mockResolvedValueOnce(['3', ['a', 'b']])
+        .mockResolvedValueOnce(['7', []])
+        .mockResolvedValueOnce(['0', ['c']]);
+      redis.del = jest.fn().mockResolvedValue(1);
 
-      const deleting = redisCacheService.deleteByPattern('key-*');
-      stream.emit('data', keys.slice(0, 1200));
-      stream.emit('data', keys.slice(1200));
-      stream.emit('end');
-      await deleting;
+      await redisCacheService.deleteByPattern('prefix:*');
 
-      expect(redis.scanStream).toHaveBeenCalledWith({ match: 'key-*', count: 1000 });
-      expect(redis.unlink.mock.calls.map(([batch]) => batch.length)).toEqual([1000, 1000, 500]);
-      expect(redis.unlink.mock.calls.flatMap(([batch]) => batch)).toEqual(keys);
+      expect(redis.scan.mock.calls).toEqual([
+        ['0', 'MATCH', 'prefix:*', 'COUNT', 1000],
+        ['3', 'MATCH', 'prefix:*', 'COUNT', 1000],
+        ['7', 'MATCH', 'prefix:*', 'COUNT', 1000],
+      ]);
+      expect(redis.del.mock.calls).toEqual([[['a', 'b']], [['c']]]);
       expect(redis.multi).not.toHaveBeenCalled();
     });
 

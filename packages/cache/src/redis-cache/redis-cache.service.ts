@@ -1,13 +1,13 @@
 import Redis from 'ioredis';
 import { Inject, Injectable } from '@nestjs/common';
 import { MetricsService, PerformanceProfiler } from '@multiversx/sdk-nestjs-monitoring';
-import { BatchUtils, OriginLogger } from '@multiversx/sdk-nestjs-common';
+import { OriginLogger } from '@multiversx/sdk-nestjs-common';
 import { REDIS_CLIENT_TOKEN } from '@multiversx/sdk-nestjs-redis';
 import { RedisCommand, RedisCommandError, RedisTransactionError } from './redis.transaction.error';
 
 @Injectable()
 export class RedisCacheService {
-  private static readonly DELETE_BATCH_SIZE = 1000;
+  private static readonly SCAN_COUNT = 1000;
   private readonly logger = new OriginLogger(RedisCacheService.name);
 
   constructor(
@@ -297,30 +297,16 @@ export class RedisCacheService {
   async deleteByPattern(keyPattern: string): Promise<void> {
     const performanceProfiler = new PerformanceProfiler();
     try {
-      const stream = this.redis.scanStream({
-        match: keyPattern,
-        count: 1000,
-      });
-      const keys: string[] = await new Promise((resolve, reject) => {
-        const foundKeys: string[] = [];
-        stream.on('data', (resultKeys: string[]) => {
-          for (const key of resultKeys) {
-            foundKeys.push(key);
-          }
-        });
-        stream.on('end', () => {
-          resolve(foundKeys);
-        });
-        stream.on('error', (err) => {
-          reject(err);
-        });
-      });
-
-      // UNLINK frees the memory in the background, and batches keep each command short: a single MULTI deleting every
-      // matched key would block Redis until it is done
-      for (const batch of BatchUtils.splitArrayIntoChunks(keys, RedisCacheService.DELETE_BATCH_SIZE)) {
-        await this.redis.unlink(batch);
-      }
+      // each page is deleted as soon as it is scanned, so the matched keys are never all in memory; SCAN tolerates keys
+      // deleted while it iterates
+      let cursor = '0';
+      do {
+        const [nextCursor, keys] = await this.redis.scan(cursor, 'MATCH', keyPattern, 'COUNT', RedisCacheService.SCAN_COUNT);
+        cursor = nextCursor;
+        if (keys.length > 0) {
+          await this.redis.del(keys);
+        }
+      } while (cursor !== '0');
     } catch (error) {
       if (error instanceof Error) {
         this.logger.error('An error occurred while trying to delete from redis cache by pattern.', {
