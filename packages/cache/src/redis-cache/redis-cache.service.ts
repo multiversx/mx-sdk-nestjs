@@ -209,8 +209,8 @@ export class RedisCacheService {
     ttl: number,
     cacheNullable: boolean = true,
   ): Promise<void> {
-    // a ttl <= 0 means "do not cache", like `set`; Redis would refuse it (`ERR invalid expire time`)
-    if (!(ttl > 0)) {
+    // a ttl that is not a positive integer means "do not cache", like `set`: Redis would refuse it
+    if (!(Number.isSafeInteger(ttl) && ttl > 0)) {
       return;
     }
 
@@ -1107,6 +1107,14 @@ export class RedisCacheService {
   private async execMultiOrThrow<TResults extends unknown[] = unknown[]>(commands: RedisCommand[]): Promise<TResults> {
     if (commands.length === 0) {
       return [] as unknown as TResults;
+    }
+
+    // checked before anything is sent: ioredis would fail on it with an unclear TypeError
+    for (let index = 0; index < commands.length; index++) {
+      const name = commands[index][0];
+      if (typeof name !== 'string' || name === '') {
+        throw new Error(`Redis command #${index} has no name`);
+      }
     }
 
     let replies: [Error | null, unknown][] | null;

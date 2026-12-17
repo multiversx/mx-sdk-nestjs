@@ -215,7 +215,7 @@ describe('RedisCacheService multiOrThrow and typed commands', () => {
       }));
     });
 
-    it.each([0, -5, NaN])('setMany does not cache, nor call redis, for the ttl %p', async (ttl) => {
+    it.each([0, -5, NaN, 1.5])('setMany does not cache, nor call redis, for the ttl %p', async (ttl) => {
       const logError = jest.spyOn((redisCacheService as any).logger, 'error').mockImplementation(() => { });
 
       await redisCacheService.setMany(['a'], [1], ttl);
@@ -239,6 +239,13 @@ describe('RedisCacheService multiOrThrow and typed commands', () => {
         ['7', 'MATCH', 'prefix:*', 'COUNT', 1000],
       ]);
       expect(redis.del.mock.calls).toEqual([[['a', 'b']], [['c']]]);
+      expect(redis.multi).not.toHaveBeenCalled();
+    });
+
+    it('refuses a command without a name before sending anything', async () => {
+      jest.spyOn((redisCacheService as any).logger, 'error').mockImplementation(() => { });
+
+      await expect(redisCacheService.multiOrThrow([['set', 'a', '1'], []])).rejects.toThrow('Redis command #1 has no name');
       expect(redis.multi).not.toHaveBeenCalled();
     });
 
