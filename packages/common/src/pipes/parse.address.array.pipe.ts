@@ -1,5 +1,6 @@
 import { ArgumentMetadata, BadRequestException, PipeTransform } from "@nestjs/common";
 import { AddressUtils } from "../utils/address.utils";
+import { splitQueryParam } from "./parse.single.string.pipe";
 
 export class ParseAddressArrayPipe implements PipeTransform<string | undefined, Promise<string[] | undefined>> {
   transform(value: string | undefined, metadata: ArgumentMetadata): Promise<string[] | undefined> {
@@ -8,7 +9,7 @@ export class ParseAddressArrayPipe implements PipeTransform<string | undefined, 
         return resolve(undefined);
       }
 
-      const addresses = Array.isArray(value) ? value : value.split(',');
+      const addresses = splitQueryParam(metadata.data, value);
 
       for (const address of addresses) {
         if (!AddressUtils.isAddressValid(address)) {
