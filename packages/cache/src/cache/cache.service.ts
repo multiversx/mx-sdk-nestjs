@@ -6,6 +6,7 @@ import { InMemoryCacheService } from '../in-memory-cache/in-memory-cache.service
 import { RedisCacheService } from '../redis-cache/redis-cache.service';
 import { CachingModuleOptions } from '../entities/caching.module.options';
 import { ADDITIONAL_CACHING_OPTIONS } from '../entities/common';
+import { CacheGetOptions } from './cache.get.options';
 
 const REDIS_BATCH_CHUNK_SIZE = 100;
 
@@ -209,15 +210,32 @@ export class CacheService {
     return this.redisCacheService.decrement(key, ttl);
   }
 
+  /**
+   * The in-memory value, else the Redis one. With `setLocal`, a Redis hit is also kept in memory,
+   * for at most the time it still has to live in Redis.
+   */
   async get<T>(
     key: string,
+    options?: CacheGetOptions,
   ): Promise<T | undefined> {
     const inMemoryCacheValue = this.inMemoryCacheService.get<T>(key);
-    if (inMemoryCacheValue) {
+    if (inMemoryCacheValue !== undefined) {
       return inMemoryCacheValue;
     }
 
-    return await this.redisCacheService.get<T>(key);
+    if (!options?.setLocal) {
+      return await this.redisCacheService.get<T>(key);
+    }
+
+    const { value, remainingTtl } = await this.redisCacheService.getWithRemainingTtl<T>(key);
+    if (value !== undefined) {
+      const localTtl = this.capTtlToRemainingTtl(options.localTtl ?? this.getCacheTtl(), remainingTtl);
+      if (localTtl > 0) {
+        this.setLocal<T>(key, value, localTtl);
+      }
+    }
+
+    return value;
   }
 
   async getMany<T>(
@@ -227,7 +245,7 @@ export class CacheService {
 
     const missingIndexes: number[] = [];
     values.forEach((value, index) => {
-      if (!value) {
+      if (value === undefined) {
         missingIndexes.push(index);
       }
     });
@@ -241,7 +259,7 @@ export class CacheService {
 
     for (const [index, missingIndex] of missingIndexes.entries()) {
       const remoteValue = remoteValues[index];
-      values[missingIndex] = remoteValue ? remoteValue : undefined;
+      values[missingIndex] = remoteValue ?? undefined;
     }
 
     return values;

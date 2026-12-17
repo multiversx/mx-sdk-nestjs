@@ -121,3 +121,113 @@ describe('RedisCacheService', () => {
     });
   });
 });
+
+describe('RedisCacheService multiOrThrow and typed commands', () => {
+  let redis: Record<string, jest.Mock>;
+  let exec: jest.Mock;
+  let setRedisDuration: jest.Mock;
+  let redisCacheService: RedisCacheService;
+
+  beforeEach(() => {
+    exec = jest.fn();
+    setRedisDuration = jest.fn();
+    redis = {
+      multi: jest.fn().mockReturnValue({ exec }),
+      pfadd: jest.fn().mockResolvedValue(1),
+      pfcount: jest.fn().mockResolvedValue(12),
+      pfmerge: jest.fn().mockResolvedValue('OK'),
+      unlink: jest.fn().mockResolvedValue(2),
+      sscan: jest.fn().mockResolvedValue(['5', ['a', 'b']]),
+      scan: jest.fn(),
+    };
+    redisCacheService = new RedisCacheService(redis as unknown as Redis, { setRedisDuration } as unknown as MetricsService);
+  });
+
+  describe('multiOrThrow', () => {
+    it('returns the results of the commands', async () => {
+      exec.mockResolvedValue([[null, 'OK'], [null, 1]]);
+
+      await expect(redisCacheService.multiOrThrow([['set', 'a', '1'], ['expire', 'a', 60]])).resolves.toEqual(['OK', 1]);
+      expect(redis.multi).toHaveBeenCalledWith([['set', 'a', '1'], ['expire', 'a', 60]]);
+    });
+
+    it('throws the first command error', async () => {
+      const wrongType = new Error('WRONGTYPE');
+      exec.mockResolvedValue([[null, 'OK'], [wrongType, null], [new Error('other'), null]]);
+
+      await expect(redisCacheService.multiOrThrow([['a'], ['b'], ['c']])).rejects.toBe(wrongType);
+    });
+
+    it('throws the cause of an EXECABORT', async () => {
+      const oom = new Error('OOM command not allowed');
+      exec.mockRejectedValue(Object.assign(new Error('EXECABORT Transaction discarded because of previous errors.'), { previousErrors: [oom] }));
+
+      await expect(redisCacheService.multiOrThrow([['set', 'a', '1']])).rejects.toBe(oom);
+    });
+
+    it('throws when the transaction is aborted', async () => {
+      exec.mockResolvedValue(null);
+
+      await expect(redisCacheService.multiOrThrow([['set', 'a', '1']])).rejects.toThrow('The redis transaction was aborted');
+    });
+  });
+
+  describe('typed commands', () => {
+    it('pfadd passes the elements as one array', async () => {
+      await expect(redisCacheService.pfadd('hll', ['a', 'b'])).resolves.toBe(1);
+      expect(redis.pfadd).toHaveBeenCalledWith('hll', ['a', 'b']);
+      expect(setRedisDuration).toHaveBeenCalledWith('PFADD', expect.any(Number));
+    });
+
+    it('pfcount counts the union of one or more keys, 0 for none', async () => {
+      await expect(redisCacheService.pfcount('a')).resolves.toBe(12);
+      await expect(redisCacheService.pfcount(['a', 'b'])).resolves.toBe(12);
+      await expect(redisCacheService.pfcount([])).resolves.toBe(0);
+      expect(redis.pfcount.mock.calls).toEqual([[['a']], [['a', 'b']]]);
+    });
+
+    it('pfmerge merges the sources into the destination', async () => {
+      await redisCacheService.pfmerge('dest', ['a', 'b']);
+      expect(redis.pfmerge).toHaveBeenCalledWith('dest', ['a', 'b']);
+    });
+
+    it('unlink deletes one or more keys, without calling redis for none', async () => {
+      await expect(redisCacheService.unlink(['a', 'b'])).resolves.toBe(2);
+      await expect(redisCacheService.unlink([])).resolves.toBe(0);
+      expect(redis.unlink).toHaveBeenCalledTimes(1);
+      expect(redis.unlink).toHaveBeenCalledWith(['a', 'b']);
+    });
+
+    it('sscan passes the cursor, match and count', async () => {
+      await expect(redisCacheService.sscan('set', 0, { match: 'erd*', count: 100 })).resolves.toEqual(['5', ['a', 'b']]);
+      await redisCacheService.sscan('set', '5');
+      expect(redis.sscan.mock.calls).toEqual([['set', 0, 'MATCH', 'erd*', 'COUNT', 100], ['set', '5']]);
+    });
+
+    it('scanKeys yields the non-empty pages until the cursor is back to 0', async () => {
+      redis.scan
+        .mockResolvedValueOnce(['3', ['a', 'b']])
+        .mockResolvedValueOnce(['7', []])
+        .mockResolvedValueOnce(['0', ['c']]);
+
+      const pages: string[][] = [];
+      for await (const keys of redisCacheService.scanKeys('prefix:*', 50)) {
+        pages.push(keys);
+      }
+
+      expect(pages).toEqual([['a', 'b'], ['c']]);
+      expect(redis.scan.mock.calls).toEqual([
+        ['0', 'MATCH', 'prefix:*', 'COUNT', 50],
+        ['3', 'MATCH', 'prefix:*', 'COUNT', 50],
+        ['7', 'MATCH', 'prefix:*', 'COUNT', 50],
+      ]);
+    });
+
+    it('logs and rethrows a command error', async () => {
+      redis.unlink.mockRejectedValue(new Error('down'));
+
+      await expect(redisCacheService.unlink('a')).rejects.toThrow('down');
+      expect(setRedisDuration).toHaveBeenCalledWith('UNLINK', expect.any(Number));
+    });
+  });
+});

@@ -1090,6 +1090,108 @@ export class RedisCacheService {
     };
   }
 
+  /**
+   * Runs `commands` in one MULTI/EXEC and returns their results. Unlike `asyncMulti`, which returns `[error, result]`
+   * pairs to inspect, it throws the first command error (or, for a transaction discarded with EXECABORT, the error
+   * that made Redis discard it).
+   */
+  async multiOrThrow(commands: any[][]): Promise<unknown[]> {
+    let replies: [Error | null, unknown][] | null;
+    try {
+      replies = await this.asyncMulti(commands);
+    } catch (error) {
+      const previousError = (error as { previousErrors?: Error[] })?.previousErrors?.[0];
+      throw previousError ?? error;
+    }
+
+    if (!replies) {
+      throw new Error('The redis transaction was aborted');
+    }
+
+    const failed = replies.find(([error]) => error);
+    if (failed) {
+      throw failed[0];
+    }
+
+    return replies.map(([, result]) => result);
+  }
+
+  /** Adds the elements to the HyperLogLog at `key` (created when missing); returns 1 when its estimate changed. */
+  async pfadd(key: string, elements: string[]): Promise<number> {
+    return await this.runCommand('PFADD', { key, elementsCount: elements.length }, () => this.redis.pfadd(key, elements as unknown as string)); // ioredis flattens array arguments: no spread, so no call stack limit on large lists
+  }
+
+  /** Approximate number of distinct elements in the union of the HyperLogLogs at `keys`. */
+  async pfcount(keys: string | string[]): Promise<number> {
+    const keyList = Array.isArray(keys) ? keys : [keys];
+    if (keyList.length === 0) {
+      return 0;
+    }
+
+    return await this.runCommand('PFCOUNT', { keys: keyList }, () => this.redis.pfcount(keyList));
+  }
+
+  /** Merges the HyperLogLogs at `sourceKeys` into `destination`. */
+  async pfmerge(destination: string, sourceKeys: string[]): Promise<void> {
+    await this.runCommand('PFMERGE', { destination, sourceKeys }, () => this.redis.pfmerge(destination, sourceKeys));
+  }
+
+  /** Deletes the keys without blocking Redis (memory is freed in the background); returns how many existed. */
+  async unlink(keys: string | string[]): Promise<number> {
+    const keyList = Array.isArray(keys) ? keys : [keys];
+    if (keyList.length === 0) {
+      return 0;
+    }
+
+    return await this.runCommand('UNLINK', { keys: keyList }, () => this.redis.unlink(keyList));
+  }
+
+  /** One page of the members of the set at `key`; iteration is over when the returned cursor is `'0'`. */
+  async sscan(key: string, cursor: string | number, options?: { match?: string, count?: number }): Promise<[string, string[]]> {
+    const args: (string | number)[] = [];
+    if (options?.match) {
+      args.push('MATCH', options.match);
+    }
+    if (options?.count) {
+      args.push('COUNT', options.count);
+    }
+
+    return await this.runCommand('SSCAN', { key, cursor }, () => this.redis.sscan(key, cursor, ...(args as ['MATCH', string])));
+  }
+
+  /**
+   * Iterates the keys matching `pattern` with SCAN, yielding each non-empty page. Unlike `scan` and `keys`, it does not
+   * load every key in memory at once nor block Redis. `count` is the SCAN hint of keys looked at per page.
+   */
+  async *scanKeys(pattern: string, count: number = 1000): AsyncGenerator<string[]> {
+    let cursor = '0';
+    do {
+      const [nextCursor, keys] = await this.runCommand('SCAN', { pattern, cursor }, () => this.redis.scan(cursor, 'MATCH', pattern, 'COUNT', count));
+      cursor = nextCursor;
+      if (keys.length > 0) {
+        yield keys;
+      }
+    } while (cursor !== '0');
+  }
+
+  private async runCommand<T>(name: string, context: Record<string, unknown>, command: () => Promise<T>): Promise<T> {
+    const performanceProfiler = new PerformanceProfiler();
+    try {
+      return await command();
+    } catch (error) {
+      if (error instanceof Error) {
+        this.logger.error(`An error occurred while trying to ${name.toLowerCase()} in redis.`, {
+          exception: error?.toString(),
+          ...context,
+        });
+      }
+      throw error;
+    } finally {
+      performanceProfiler.stop();
+      this.metricsService.setRedisDuration(name, performanceProfiler.duration);
+    }
+  }
+
   asyncMulti = async (commands: any[]) => {
     const profiler = new PerformanceProfiler();
     const multi = this.redis.multi(commands);
