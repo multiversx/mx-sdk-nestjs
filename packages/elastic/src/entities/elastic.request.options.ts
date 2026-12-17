@@ -17,20 +17,10 @@ export interface ElasticAggregationOptions {
   settings?: ApiSettings;
 }
 
-export interface ElasticDateHistogramOptions extends ElasticAggregationOptions {
-  /** Calendar-aware interval, e.g. `day`, `1M`. Exactly one of `calendarInterval` and `fixedInterval` is required. */
-  calendarInterval?: string;
-  /** Fixed interval, e.g. `1h`, `30m`. Exactly one of `calendarInterval` and `fixedInterval` is required. */
-  fixedInterval?: string;
-  /** Time zone of the buckets, e.g. `+02:00` or `Europe/Bucharest`. Default UTC. */
-  timeZone?: string;
-  /** Buckets with fewer documents are left out. Default `0`: empty buckets inside the range are kept. */
-  minDocCount?: number;
-}
-
-export interface ElasticDateHistogramBucket {
-  /** Start of the bucket, in milliseconds since epoch. */
-  key: number;
-  keyAsString?: string;
-  count: number;
+export interface ElasticCardinalityOptions extends ElasticAggregationOptions {
+  /**
+   * Below this many distinct values the count is close to exact; above it, it is an estimate. Elasticsearch defaults
+   * to 3000 and caps it at 40000; a higher threshold uses more memory per shard.
+   */
+  precisionThreshold?: number;
 }

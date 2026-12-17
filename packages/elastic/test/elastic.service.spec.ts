@@ -331,25 +331,23 @@ describe('ElasticService counts and aggregations', () => {
       expect(post.mock.calls[0][1].query).toBeUndefined();
     });
 
+    it('getCardinality passes the precision threshold when given', async () => {
+      post.mockResolvedValue({ data: { _shards: shardsOk, aggregations: { result: { value: 5 } } } });
+
+      await elasticService.getCardinality('accounts', 'address', undefined, { precisionThreshold: 40000 });
+
+      expect(post.mock.calls[0][1].aggs).toEqual({ result: { cardinality: { field: 'address', precision_threshold: 40000 } } });
+    });
+
+    it('getCounts returns an empty record without a request for no queries', async () => {
+      await expect(elasticService.getCounts('transactions', {})).resolves.toEqual({});
+      expect(post).not.toHaveBeenCalled();
+    });
+
     it('getCounts throws when a bucket is missing', async () => {
       post.mockResolvedValue({ data: { _shards: shardsOk, aggregations: { counts: { buckets: { all: { doc_count: 10 } } } } } });
 
       await expect(elasticService.getCounts('transactions', { all: {}, recent: {} })).rejects.toThrow("Elastic counts on 'transactions' have no bucket 'recent'");
-    });
-
-    it('getDateHistogram maps the buckets', async () => {
-      post.mockResolvedValue({ data: { _shards: shardsOk, aggregations: { histogram: { buckets: [{ key: 0, key_as_string: '1970-01-01', doc_count: 2 }, { key: 86400000, doc_count: 0 }] } } } });
-
-      const buckets = await elasticService.getDateHistogram('transactions', 'timestamp', undefined, { calendarInterval: 'day', timeZone: '+02:00' });
-
-      expect(buckets).toEqual([{ key: 0, keyAsString: '1970-01-01', count: 2 }, { key: 86400000, keyAsString: undefined, count: 0 }]);
-      expect(post.mock.calls[0][1].aggs).toEqual({ histogram: { date_histogram: { field: 'timestamp', min_doc_count: 0, calendar_interval: 'day', time_zone: '+02:00' } } });
-    });
-
-    it('getDateHistogram requires exactly one interval', async () => {
-      await expect(elasticService.getDateHistogram('t', 'timestamp', undefined, {})).rejects.toThrow('exactly one of calendarInterval and fixedInterval');
-      await expect(elasticService.getDateHistogram('t', 'timestamp', undefined, { calendarInterval: 'day', fixedInterval: '1h' })).rejects.toThrow('exactly one');
-      expect(post).not.toHaveBeenCalled();
     });
   });
 });

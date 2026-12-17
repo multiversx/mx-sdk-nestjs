@@ -1189,6 +1189,7 @@ export class RedisCacheService {
       const data = await multi.exec();
       return data;
     } finally {
+      profiler.stop();
       this.metricsService.setRedisDuration('MULTI', profiler.duration);
     }
   };

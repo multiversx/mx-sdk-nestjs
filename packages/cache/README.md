@@ -239,10 +239,12 @@ Examples:
 
 ## Methods
 
-#### `get<T>(key: string): Promise<T | undefined>`
+#### `get<T>(key: string, options?: CacheGetOptions): Promise<T | undefined>`
 
 - **Parameters:**
   - `key`: The key of the item to retrieve. The method first checks the local in-memory cache, and if not found, it retrieves the value from the Redis cache.
+  - `options.setLocal` (optional): after a Redis hit, also keep the value in the in-memory cache. Default `false`.
+  - `options.localTtl` (optional): in-memory ttl in seconds for `setLocal`, capped to the time the key still has to live in Redis. Default 6 seconds.
 - **Returns:** A `Promise` that resolves to the cached value or `undefined` if the key is not found.
 
 #### `getMany<T>(keys: string[]): Promise<(T | undefined)[]>`

@@ -12,15 +12,17 @@ export class RetryUtils {
     return typeof status === 'number' ? status : undefined;
   }
 
-  /** A failure worth asking again: 429, 5xx, or no answer at all. */
+  /**
+   * A failure worth asking again: 429, 5xx, or an HTTP request that got no answer (timeout, network), i.e. an axios error
+   * without a status. Any other error, e.g. a bug in the caller, is not retried.
+   */
   static isTransientHttpError(error: unknown): boolean {
     const status = RetryUtils.httpStatus(error);
-    return status === undefined || status === 429 || status >= 500;
-  }
+    if (status === undefined) {
+      return (error as { name?: unknown } | undefined)?.name === 'AxiosError';
+    }
 
-  /** Only 429 (too many requests). */
-  static isRateLimitedHttpError(error: unknown): boolean {
-    return RetryUtils.httpStatus(error) === 429;
+    return status === 429 || status >= 500;
   }
 
   /** Uses the global `setTimeout`, so jest fake timers see the waits. */

@@ -148,6 +148,8 @@ describe('RedisCacheService multiOrThrow and typed commands', () => {
 
       await expect(redisCacheService.multiOrThrow([['set', 'a', '1'], ['expire', 'a', 60]])).resolves.toEqual(['OK', 1]);
       expect(redis.multi).toHaveBeenCalledWith([['set', 'a', '1'], ['expire', 'a', 60]]);
+      expect(setRedisDuration).toHaveBeenCalledWith('MULTI', expect.any(Number));
+      expect(setRedisDuration.mock.calls[0][1]).toBeGreaterThan(0);
     });
 
     it('throws the first command error', async () => {

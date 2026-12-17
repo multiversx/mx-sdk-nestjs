@@ -37,18 +37,17 @@ describe('RetryUtils', () => {
   it('throws at once when the predicate refuses the error', async () => {
     const fn = jest.fn().mockRejectedValue({ status: 404 });
 
-    await expect(RetryUtils.withRetry(fn, [0, 0], { isRetryable: RetryUtils.isRateLimitedHttpError })).rejects.toEqual({ status: 404 });
+    await expect(RetryUtils.withRetry(fn, [0, 0], { isRetryable: RetryUtils.isTransientHttpError })).rejects.toEqual({ status: 404 });
     expect(fn).toHaveBeenCalledTimes(1);
   });
 
   it('classifies http errors', () => {
     expect(RetryUtils.httpStatus({ status: 429 })).toBe(429);
     expect(RetryUtils.httpStatus(new Error('timeout'))).toBeUndefined();
-    expect(RetryUtils.isRateLimitedHttpError({ status: 429 })).toBe(true);
-    expect(RetryUtils.isRateLimitedHttpError({ status: 503 })).toBe(false);
     expect(RetryUtils.isTransientHttpError({ status: 503 })).toBe(true);
     expect(RetryUtils.isTransientHttpError({ status: 429 })).toBe(true);
-    expect(RetryUtils.isTransientHttpError(new Error('network'))).toBe(true);
+    expect(RetryUtils.isTransientHttpError({ name: 'AxiosError', message: 'timeout of 1000ms exceeded' })).toBe(true);
+    expect(RetryUtils.isTransientHttpError(new TypeError('x is undefined'))).toBe(false);
     expect(RetryUtils.isTransientHttpError({ status: 400 })).toBe(false);
   });
 });

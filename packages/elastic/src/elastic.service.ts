@@ -5,7 +5,7 @@ import { ElasticQuery } from "./entities/elastic.query";
 import { ElasticModuleOptions } from "./entities/elastic.module.options";
 import { ElasticSearchAfterOptions } from "./entities/elastic.search.after.options";
 import { ElasticSearchAfterResult } from "./entities/elastic.search.after.result";
-import { ElasticAggregationOptions, ElasticCountOptions, ElasticDateHistogramBucket, ElasticDateHistogramOptions } from "./entities/elastic.request.options";
+import { ElasticAggregationOptions, ElasticCardinalityOptions, ElasticCountOptions } from "./entities/elastic.request.options";
 import { ElasticPartialResultsError } from "./entities/elastic.partial.results.error";
 
 const SEARCH_AFTER_DEFAULT_PAGE_SIZE = 1000;
@@ -87,8 +87,13 @@ export class ElasticService {
   }
 
   /** Approximate number of distinct values of `field` (`cardinality` aggregation). */
-  async getCardinality(collection: string | string[], field: string, elasticQuery?: ElasticQuery, options?: ElasticAggregationOptions): Promise<number> {
-    const aggregations = await this.aggregate<{ result?: { value: number | null } }>(collection, { result: { cardinality: { field } } }, elasticQuery, options);
+  async getCardinality(collection: string | string[], field: string, elasticQuery?: ElasticQuery, options?: ElasticCardinalityOptions): Promise<number> {
+    const cardinality: Record<string, any> = { field };
+    if (options?.precisionThreshold !== undefined) {
+      cardinality.precision_threshold = options.precisionThreshold;
+    }
+
+    const aggregations = await this.aggregate<{ result?: { value: number | null } }>(collection, { result: { cardinality } }, elasticQuery, options);
     return Number(aggregations.result?.value ?? 0);
   }
 
@@ -108,62 +113,33 @@ export class ElasticService {
     queries: Record<TKey, ElasticQuery | Record<string, any>>,
     options?: ElasticAggregationOptions,
   ): Promise<Record<TKey, number>> {
+    const keys = Object.keys(queries) as TKey[];
+    if (keys.length === 0) {
+      return {} as Record<TKey, number>;
+    }
+
+    const index = this.toIndex(collection);
     const filters: Record<string, any> = {};
     for (const [key, query] of Object.entries(queries)) {
       filters[key] = query instanceof ElasticQuery ? query.toJson().query : query;
     }
 
     const aggregations = await this.aggregate<{ counts?: { buckets: Record<string, { doc_count: number }> } }>(
-      collection, { counts: { filters: { filters } } }, undefined, options,
+      index, { counts: { filters: { filters } } }, undefined, options,
     );
 
     const buckets = aggregations.counts?.buckets ?? {};
     const counts = {} as Record<TKey, number>;
-    for (const key of Object.keys(queries) as TKey[]) {
+    for (const key of keys) {
       const bucket = buckets[key];
       if (!bucket) {
-        throw new Error(`Elastic counts on '${this.toIndex(collection)}' have no bucket '${key}'`);
+        throw new Error(`Elastic counts on '${index}' have no bucket '${key}'`);
       }
 
       counts[key] = Number(bucket.doc_count);
     }
 
     return counts;
-  }
-
-  /** Number of matching documents per interval of the date `field` (`date_histogram` aggregation), in ascending order. */
-  async getDateHistogram(
-    collection: string | string[],
-    field: string,
-    elasticQuery: ElasticQuery | undefined,
-    options: ElasticDateHistogramOptions,
-  ): Promise<ElasticDateHistogramBucket[]> {
-    if (!options.calendarInterval === !options.fixedInterval) {
-      throw new Error('getDateHistogram requires exactly one of calendarInterval and fixedInterval');
-    }
-
-    const histogram: Record<string, any> = {
-      field,
-      min_doc_count: options.minDocCount ?? 0,
-    };
-    if (options.calendarInterval) {
-      histogram.calendar_interval = options.calendarInterval;
-    } else {
-      histogram.fixed_interval = options.fixedInterval;
-    }
-    if (options.timeZone) {
-      histogram.time_zone = options.timeZone;
-    }
-
-    const aggregations = await this.aggregate<{ histogram?: { buckets: { key: number, key_as_string?: string, doc_count: number }[] } }>(
-      collection, { histogram: { date_histogram: histogram } }, elasticQuery, options,
-    );
-
-    return (aggregations.histogram?.buckets ?? []).map(bucket => ({
-      key: bucket.key,
-      keyAsString: bucket.key_as_string,
-      count: Number(bucket.doc_count),
-    }));
   }
 
   private toIndex(collection: string | string[]): string {
