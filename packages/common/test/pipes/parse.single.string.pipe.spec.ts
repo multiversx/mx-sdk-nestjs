@@ -53,7 +53,7 @@ describe('splitQueryParam', () => {
 
   it('refuses objects and arrays with non-string items', () => {
     expect(() => splitQueryParam('a', { b: '1' })).toThrow(BadRequestException);
-    expect(() => splitQueryParam('a', [{ b: '1' }])).toThrow(BadRequestException);
+    expect(() => splitQueryParam('a', [{ b: '1' }])).toThrow("Query parameter 'a' must be a string of values separated by ',', or repeated with one value each");
   });
 });
 

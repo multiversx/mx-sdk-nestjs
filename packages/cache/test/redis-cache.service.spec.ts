@@ -223,11 +223,13 @@ describe('RedisCacheService multiOrThrow and typed commands', () => {
       ]);
     });
 
-    it('logs and rethrows a command error', async () => {
+    it('logs and rethrows a command error, logging the key count instead of every key', async () => {
       redis.unlink.mockRejectedValue(new Error('down'));
+      const logError = jest.spyOn((redisCacheService as any).logger, 'error').mockImplementation(() => { });
 
-      await expect(redisCacheService.unlink('a')).rejects.toThrow('down');
+      await expect(redisCacheService.unlink(['a', 'b', 'c'])).rejects.toThrow('down');
       expect(setRedisDuration).toHaveBeenCalledWith('UNLINK', expect.any(Number));
+      expect(logError).toHaveBeenCalledWith('An error occurred while trying to unlink in redis.', { exception: 'Error: down', keysCount: 3, firstKey: 'a' });
     });
   });
 });

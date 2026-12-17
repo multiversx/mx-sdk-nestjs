@@ -9,7 +9,10 @@ import { DynamicModule } from "@nestjs/common";
 export class MemoizedModules {
   private static readonly modules = new Map<string, DynamicModule>();
 
-  /** The module registered under `name`, created by `create` on the first call only. */
+  /**
+   * The module registered under `name`, created by `create` on the first call only. Names are global to the process:
+   * namespace them (e.g. `my-service:redis-cache`) so two libraries do not get each other's module.
+   */
   static get(name: string, create: () => DynamicModule): DynamicModule {
     let module = MemoizedModules.modules.get(name);
     if (!module) {

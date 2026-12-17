@@ -1128,12 +1128,12 @@ export class RedisCacheService {
       return 0;
     }
 
-    return await this.runCommand('PFCOUNT', { keys: keyList }, () => this.redis.pfcount(keyList));
+    return await this.runCommand('PFCOUNT', this.keysContext(keyList), () => this.redis.pfcount(keyList));
   }
 
   /** Merges the HyperLogLogs at `sourceKeys` into `destination`. */
   async pfmerge(destination: string, sourceKeys: string[]): Promise<void> {
-    await this.runCommand('PFMERGE', { destination, sourceKeys }, () => this.redis.pfmerge(destination, sourceKeys));
+    await this.runCommand('PFMERGE', { destination, ...this.keysContext(sourceKeys) }, () => this.redis.pfmerge(destination, sourceKeys));
   }
 
   /** Deletes the keys without blocking Redis (memory is freed in the background); returns how many existed. */
@@ -1143,7 +1143,7 @@ export class RedisCacheService {
       return 0;
     }
 
-    return await this.runCommand('UNLINK', { keys: keyList }, () => this.redis.unlink(keyList));
+    return await this.runCommand('UNLINK', this.keysContext(keyList), () => this.redis.unlink(keyList));
   }
 
   /** One page of the members of the set at `key`; iteration is over when the returned cursor is `'0'`. */
@@ -1162,6 +1162,8 @@ export class RedisCacheService {
   /**
    * Iterates the keys matching `pattern` with SCAN, yielding each non-empty page. Unlike `scan` and `keys`, it does not
    * load every key in memory at once nor block Redis. `count` is the SCAN hint of keys looked at per page.
+   * Like `scan`, it works on raw keys: on a client with a `keyPrefix`, the pattern must include the prefix and the yielded
+   * keys include it, so they must be stripped of it before being passed to methods that prefix their keys (e.g. `unlink`).
    */
   async *scanKeys(pattern: string, count: number = 1000): AsyncGenerator<string[]> {
     let cursor = '0';
@@ -1172,6 +1174,11 @@ export class RedisCacheService {
         yield keys;
       }
     } while (cursor !== '0');
+  }
+
+  /** Log context of a key list: its size and first key, not every key (lists can hold thousands). */
+  private keysContext(keys: string[]): Record<string, unknown> {
+    return { keysCount: keys.length, firstKey: keys[0] };
   }
 
   private async runCommand<T>(name: string, context: Record<string, unknown>, command: () => Promise<T>): Promise<T> {

@@ -25,7 +25,7 @@ export function splitQueryParam(name: string | undefined, value: unknown, separa
     return value;
   }
 
-  throw new BadRequestException(`Query parameter '${name}' must be a ${separator} separated string`);
+  throw new BadRequestException(`Query parameter '${name}' must be a string of values separated by '${separator}', or repeated with one value each`);
 }
 
 /** Refuses (400) a query param given more than once or as an object. Put it before the pipes that split the value. */

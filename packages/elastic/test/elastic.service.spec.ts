@@ -253,6 +253,12 @@ describe('ElasticService counts and aggregations', () => {
     });
   });
 
+  it('refuses an empty collection list instead of querying every index', async () => {
+    await expect(elasticService.getCount([])).rejects.toThrow('At least one elastic collection is required');
+    await expect(elasticService.getSum([], 'fee')).rejects.toThrow('At least one elastic collection is required');
+    expect(post).not.toHaveBeenCalled();
+  });
+
   describe('post', () => {
     it('passes the settings to ApiService only when given', async () => {
       post.mockResolvedValue({ data: {} });

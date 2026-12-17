@@ -59,4 +59,25 @@ describe('LocalMemo', () => {
     memo.clear();
     expect(await memo.get(load)).toBe(2);
   });
+
+  it('does not keep the result of a load started before clear', async () => {
+    const memo = new LocalMemo<string>(60);
+    let resolveOld!: (value: string) => void;
+    const oldLoad = memo.get(() => new Promise<string>(resolve => { resolveOld = resolve; }));
+
+    memo.clear();
+    const newLoad = memo.get(async () => 'new');
+    resolveOld('old');
+
+    await expect(oldLoad).resolves.toBe('old');
+    await expect(newLoad).resolves.toBe('new');
+    await expect(memo.get(async () => 'other')).resolves.toBe('new');
+  });
+
+  it('does not keep a load that throws synchronously', async () => {
+    const memo = new LocalMemo<number>(60);
+
+    await expect(memo.get(() => { throw new Error('sync'); })).rejects.toThrow('sync');
+    await expect(memo.get(async () => 4)).resolves.toBe(4);
+  });
 });

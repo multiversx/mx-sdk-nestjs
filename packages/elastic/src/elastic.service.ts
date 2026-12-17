@@ -100,7 +100,8 @@ export class ElasticService {
 
   /**
    * Number of documents matching each query, keyed like `queries`, with one `_search` (`filters` aggregation) instead of one
-   * `_count` per query. A query is an `ElasticQuery` or a raw query clause (e.g. `{ range: { timestamp: { gte: 0 } } }`).
+   * `_count` per query. A query is an `ElasticQuery` or a raw query clause (e.g. `{ range: { timestamp: { gte: 0 } } }`;
+   * an empty object is not a valid clause: use `{ match_all: {} }` or `ElasticQuery.create()` to count every document).
    */
   async getCounts<TKey extends string>(
     collection: string | string[],
@@ -166,7 +167,16 @@ export class ElasticService {
   }
 
   private toIndex(collection: string | string[]): string {
-    return Array.isArray(collection) ? collection.join(',') : collection;
+    if (!Array.isArray(collection)) {
+      return collection;
+    }
+
+    // an empty index in the url means every index of the cluster
+    if (collection.length === 0) {
+      throw new Error('At least one elastic collection is required');
+    }
+
+    return collection.join(',');
   }
 
   private assertComplete(index: string, response: { _shards?: { failed?: number }, timed_out?: boolean } | undefined): void {
