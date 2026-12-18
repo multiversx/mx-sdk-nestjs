@@ -121,3 +121,169 @@ describe('RedisCacheService', () => {
     });
   });
 });
+
+describe('RedisCacheService writes with ttl', () => {
+  let multi: jest.Mock;
+  let exec: jest.Mock;
+  let redis: Record<string, jest.Mock>;
+  let redisCacheService: RedisCacheService;
+
+  let queued: any[][];
+
+  beforeEach(() => {
+    exec = jest.fn();
+    queued = [];
+    const transaction: any = { exec };
+    for (const name of ['incr', 'decr', 'incrby', 'expire', 'hset', 'hincrby', 'zadd', 'zincrby', 'sadd', 'rpush']) {
+      transaction[name] = (...args: any[]) => { queued.push([name, ...args]); return transaction; };
+    }
+    multi = jest.fn().mockReturnValue(transaction);
+    redis = {
+      multi,
+      incr: jest.fn().mockResolvedValue(1),
+      decr: jest.fn().mockResolvedValue(-1),
+      incrby: jest.fn().mockResolvedValue(5),
+      expire: jest.fn(),
+      hset: jest.fn().mockResolvedValue(1),
+      hincrby: jest.fn().mockResolvedValue(3),
+      zadd: jest.fn().mockResolvedValue(1),
+      zincrby: jest.fn().mockResolvedValue('2'),
+      sadd: jest.fn().mockResolvedValue(2),
+      rpush: jest.fn().mockResolvedValue(2),
+    };
+    const metricsService = { setRedisDuration: jest.fn() } as unknown as MetricsService;
+
+    redisCacheService = new RedisCacheService(redis as unknown as Redis, metricsService);
+  });
+
+  const cases: { name: string, run: (service: RedisCacheService, ttl: number | null) => Promise<any>, command: any[], direct: string, result: any }[] = [
+    { name: 'increment', run: (s, ttl) => s.increment('key', ttl), command: ['incr', 'key'], direct: 'incr', result: 1 },
+    { name: 'decrement', run: (s, ttl) => s.decrement('key', ttl), command: ['decr', 'key'], direct: 'decr', result: -1 },
+    { name: 'incrby', run: (s, ttl) => s.incrby('key', 5, ttl), command: ['incrby', 'key', 5], direct: 'incrby', result: 5 },
+    { name: 'hset', run: (s, ttl) => s.hset('hash', 'field', { a: 1 }, true, ttl), command: ['hset', 'hash', 'field', '{"a":1}'], direct: 'hset', result: 1 },
+    { name: 'hsetMany', run: (s, ttl) => s.hsetMany('hash', [['f1', 1], ['f2', 'v']], true, ttl), command: ['hset', 'hash', new Map([['f1', '1'], ['f2', '"v"']])], direct: 'hset', result: 1 },
+    { name: 'hincrby', run: (s, ttl) => s.hincrby('hash', 'field', 3, ttl), command: ['hincrby', 'hash', 'field', 3], direct: 'hincrby', result: 3 },
+    { name: 'zadd', run: (s, ttl) => s.zadd('key', 'member', 7, ['NX'], ttl), command: ['zadd', 'key', 'NX', 7, 'member'], direct: 'zadd', result: 1 },
+    { name: 'zincrby', run: (s, ttl) => s.zincrby('key', 'member', 2, ttl), command: ['zincrby', 'key', 2, 'member'], direct: 'zincrby', result: '2' },
+    { name: 'saddWithTtl', run: (s, ttl) => s.saddWithTtl('key', ['a', 'b'], ttl as number), command: ['sadd', 'key', ['a', 'b']], direct: 'sadd', result: 2 },
+    { name: 'rpush', run: (s, ttl) => s.rpush('key', ['a', 'b'], ttl), command: ['rpush', 'key', ['a', 'b']], direct: 'rpush', result: undefined },
+  ];
+
+  const keyOf = (command: any[]) => command[1];
+
+  it.each(cases)('$name should run the command and EXPIRE in one transaction when a ttl is given', async ({ run, command, direct, result }) => {
+    exec.mockResolvedValue([[null, result ?? 2], [null, 1]]);
+
+    const value = await run(redisCacheService, 60);
+
+    expect(queued).toEqual([command, ['expire', keyOf(command), 60]]);
+    expect(redis[direct]).not.toHaveBeenCalled();
+    expect(redis.expire).not.toHaveBeenCalled();
+    expect(value).toEqual(result);
+  });
+
+  it.each(cases.filter(c => c.name !== 'saddWithTtl'))('$name should run only the command and leave the expiration unchanged without a ttl', async ({ run, command, direct, result }) => {
+    const value = await run(redisCacheService, null);
+
+    expect(multi).not.toHaveBeenCalled();
+    expect(redis.expire).not.toHaveBeenCalled();
+    expect(redis[direct]).toHaveBeenCalledTimes(1);
+    expect(redis[direct]).toHaveBeenCalledWith(...command.slice(1));
+    expect(value).toEqual(result);
+  });
+
+  it.each(cases.filter(c => c.name !== 'saddWithTtl'))('$name should reject a ttl of 0 or below before writing', async ({ run, direct }) => {
+    await expect(run(redisCacheService, 0)).rejects.toThrow('The ttl must be a positive integer number of seconds, got 0');
+    await expect(run(redisCacheService, -1)).rejects.toThrow('The ttl must be a positive integer number of seconds, got -1');
+
+    expect(multi).not.toHaveBeenCalled();
+    expect(redis[direct]).not.toHaveBeenCalled();
+  });
+
+  it('should write without a ttl when the ttl is undefined', async () => {
+    await redisCacheService.incrby('key', 5, undefined);
+
+    expect(multi).not.toHaveBeenCalled();
+    expect(redis.incrby).toHaveBeenCalledWith('key', 5);
+  });
+
+  it.each([1.5, -1.5, NaN, Infinity, -Infinity, 1e16, '60'])('should reject the ttl %p in increment and decrement before writing', async (ttl) => {
+    await expect(redisCacheService.increment('key', ttl as any)).rejects.toThrow('The ttl must be a positive integer number of seconds');
+    await expect(redisCacheService.decrement('key', ttl as any)).rejects.toThrow('The ttl must be a positive integer number of seconds');
+
+    expect(multi).not.toHaveBeenCalled();
+    expect(redis.incr).not.toHaveBeenCalled();
+    expect(redis.decr).not.toHaveBeenCalled();
+  });
+
+  it('should throw the original error when the transaction is discarded with EXECABORT', async () => {
+    const oom = new Error("OOM command not allowed when used memory > 'maxmemory'.");
+    exec.mockRejectedValue(Object.assign(new Error('EXECABORT Transaction discarded because of previous errors.'), { previousErrors: [oom] }));
+
+    await expect(redisCacheService.increment('key', 60)).rejects.toBe(oom);
+  });
+
+  it('should throw the exec error when it has no previous errors', async () => {
+    exec.mockRejectedValue(new Error('connection lost'));
+
+    await expect(redisCacheService.increment('key', 60)).rejects.toThrow('connection lost');
+  });
+
+  it('rpush should throw when a ttl is given and the transaction fails', async () => {
+    exec.mockResolvedValue([[new Error('WRONGTYPE'), null], [null, 1]]);
+
+    await expect(redisCacheService.rpush('key', ['a'], 60)).rejects.toThrow('WRONGTYPE');
+  });
+
+  it('rpush should throw on an invalid ttl', async () => {
+    await expect(redisCacheService.rpush('key', ['a'], 1.5)).rejects.toThrow('The ttl must be a positive integer number of seconds');
+
+    expect(redis.rpush).not.toHaveBeenCalled();
+  });
+
+  it('rpush should keep logging without throwing when no ttl is given', async () => {
+    redis.rpush.mockRejectedValue(new Error('WRONGTYPE'));
+
+    await expect(redisCacheService.rpush('key', ['a'])).resolves.toBeUndefined();
+  });
+
+  it('should reject a ttl that is not an integer before writing', async () => {
+    await expect(redisCacheService.incrby('key', 5, 1.5)).rejects.toThrow('The ttl must be a positive integer number of seconds, got 1.5');
+
+    expect(multi).not.toHaveBeenCalled();
+    expect(redis.incrby).not.toHaveBeenCalled();
+  });
+
+  it('should throw when a command in the transaction fails', async () => {
+    exec.mockResolvedValue([[new Error('WRONGTYPE'), null], [null, 1]]);
+
+    await expect(redisCacheService.incrby('key', 5, 60)).rejects.toThrow('WRONGTYPE');
+  });
+
+  it('should throw when EXPIRE fails in the transaction', async () => {
+    exec.mockResolvedValue([[null, 5], [new Error('expire failed'), null]]);
+
+    await expect(redisCacheService.increment('key', 60)).rejects.toThrow('expire failed');
+  });
+
+  it('should throw when the transaction is aborted', async () => {
+    exec.mockResolvedValue(null);
+
+    await expect(redisCacheService.hincrby('hash', 'field', 1, 60)).rejects.toThrow('The redis transaction was aborted');
+  });
+
+  it.each([0, -1, 1.5, 1e16, null as unknown as number])('saddWithTtl should reject the ttl %p before writing', async (ttl) => {
+    await expect(redisCacheService.saddWithTtl('key', ['a'], ttl)).rejects.toThrow('saddWithTtl requires a positive integer ttl in seconds');
+
+    expect(multi).not.toHaveBeenCalled();
+    expect(redis.sadd).not.toHaveBeenCalled();
+  });
+
+  it('saddWithTtl should not call redis for an empty value list', async () => {
+    const value = await redisCacheService.saddWithTtl('key', [], 60);
+
+    expect(value).toBe(0);
+    expect(multi).not.toHaveBeenCalled();
+    expect(redis.sadd).not.toHaveBeenCalled();
+  });
+});
