@@ -25,7 +25,6 @@ export class RetryUtils {
     return status === 429 || status >= 500;
   }
 
-  /** Uses the global `setTimeout`, so jest fake timers see the waits. */
   static sleep(ms: number): Promise<void> {
     return new Promise(resolve => setTimeout(resolve, ms));
   }

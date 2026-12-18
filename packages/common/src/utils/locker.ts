@@ -40,15 +40,12 @@ export class Locker {
     return result;
   }
 
-  /**
-   * Job metrics are static and only exist once a `MetricsService` was created (not in unit tests): a metric failure
-   * must neither crash the lock nor turn a successful job into an error.
-   */
   private static setJobResult(key: string, result: 'success' | 'error', duration: number): void {
     try {
       MetricsService.setJobResult(key, result, duration);
     } catch {
-      // ignored: a missing metric must not change the result of the job
+      // job metrics only exist once a MetricsService was created (not in unit tests);
+      // a metric failure must not change the job result
     }
   }
 }

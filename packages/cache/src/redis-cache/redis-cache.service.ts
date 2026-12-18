@@ -179,8 +179,7 @@ export class RedisCacheService {
       return;
     }
 
-    // null means no expiration; any other ttl that is not a positive integer means "do not cache": NaN would otherwise
-    // store the key without an expiration, and Redis refuses a fractional one
+    // null means no expiration; NaN would otherwise store the key without one
     if (ttl !== null && !(Number.isSafeInteger(ttl) && ttl > 0)) {
       return;
     }
@@ -211,7 +210,6 @@ export class RedisCacheService {
     ttl: number,
     cacheNullable: boolean = true,
   ): Promise<void> {
-    // a ttl that is not a positive integer means "do not cache": Redis would refuse it
     if (!(Number.isSafeInteger(ttl) && ttl > 0)) {
       return;
     }
@@ -299,8 +297,7 @@ export class RedisCacheService {
   async deleteByPattern(keyPattern: string): Promise<void> {
     const performanceProfiler = new PerformanceProfiler();
     try {
-      // each page is deleted as soon as it is scanned, so the matched keys are never all in memory; SCAN tolerates keys
-      // deleted while it iterates
+      // page by page, so the matched keys are never all in memory; SCAN tolerates keys deleted while it iterates
       let cursor = '0';
       do {
         const [nextCursor, keys] = await this.redis.scan(cursor, 'MATCH', keyPattern, 'COUNT', RedisCacheService.SCAN_COUNT);
@@ -1167,8 +1164,7 @@ export class RedisCacheService {
       const [result] = await this.execOrThrow(multi);
       return result as T;
     } catch (error) {
-      // one logical write: throw the error of the command itself (e.g. WRONGTYPE, or the cause of an EXECABORT), as
-      // the same method without a ttl does
+      // the error of the write itself, as without a ttl
       if (error instanceof RedisTransactionError && error.errors.length > 0) {
         throw error.errors[0].error;
       }
@@ -1178,10 +1174,8 @@ export class RedisCacheService {
   }
 
   /**
-   * Runs `commands` in one MULTI/EXEC and returns their results. Throws a `RedisTransactionError` listing every failed
-   * command when any of them fails, or when the transaction is discarded (EXECABORT, e.g. OOM): Redis has no rollback,
-   * so the commands that did not fail stay applied. Redis runs the whole transaction at once: a very large one delays
-   * every other client while it runs. An empty list returns `[]` without calling Redis.
+   * Runs `commands` in one MULTI/EXEC. Throws a `RedisTransactionError` listing every failed command; Redis has no
+   * rollback, so the others stay applied. A very large transaction delays every other client while it runs.
    */
   async multiOrThrow<TResults extends unknown[] = unknown[]>(commands: RedisCommand[]): Promise<TResults> {
     if (commands.length === 0) {
@@ -1197,7 +1191,7 @@ export class RedisCacheService {
       return [] as unknown as TResults;
     }
 
-    // checked before anything is sent: ioredis would fail on it with an unclear TypeError
+    // ioredis would fail on it with an unclear TypeError
     const commandNames: string[] = [];
     for (let index = 0; index < commands.length; index++) {
       const name = commands[index][0];
@@ -1211,10 +1205,6 @@ export class RedisCacheService {
     return await this.execOrThrow<TResults>(this.redis.multi(commands), commandNames);
   }
 
-  /**
-   * Executes a queued MULTI and returns its results; throws a `RedisTransactionError` when a command failed or the
-   * transaction was discarded. `commandNames` only names the failed commands in the error.
-   */
   private async execOrThrow<TResults extends unknown[] = unknown[]>(multi: ChainableCommander, commandNames: string[] = []): Promise<TResults> {
     let replies: [Error | null, unknown][] | null;
     try {
@@ -1252,12 +1242,10 @@ export class RedisCacheService {
     return results as TResults;
   }
 
-  /** Adds the elements to the HyperLogLog at `key` (created when missing); returns 1 when its estimate changed. */
   async pfadd(key: string, elements: string[]): Promise<number> {
-    return await this.runCommand('PFADD', { key, elementsCount: elements.length }, () => this.redis.pfadd(key, elements as unknown as string)); // ioredis flattens array arguments: no spread, so no call stack limit on large lists
+    return await this.runCommand('PFADD', { key, elementsCount: elements.length }, () => this.redis.pfadd(key, elements as unknown as string)); // passed as one array, not spread: no call stack limit on large lists
   }
 
-  /** Approximate number of distinct elements in the union of the HyperLogLogs at `keys`. */
   async pfcount(keys: string | string[]): Promise<number> {
     const keyList = Array.isArray(keys) ? keys : [keys];
     if (keyList.length === 0) {
@@ -1267,12 +1255,10 @@ export class RedisCacheService {
     return await this.runCommand('PFCOUNT', this.keysContext(keyList), () => this.redis.pfcount(keyList));
   }
 
-  /** Merges the HyperLogLogs at `sourceKeys` into `destination`. */
   async pfmerge(destination: string, sourceKeys: string[]): Promise<void> {
     await this.runCommand('PFMERGE', { destination, ...this.keysContext(sourceKeys) }, () => this.redis.pfmerge(destination, sourceKeys));
   }
 
-  /** Deletes the keys without blocking Redis (memory is freed in the background); returns how many existed. */
   async unlink(keys: string | string[]): Promise<number> {
     const keyList = Array.isArray(keys) ? keys : [keys];
     if (keyList.length === 0) {
@@ -1282,7 +1268,6 @@ export class RedisCacheService {
     return await this.runCommand('UNLINK', this.keysContext(keyList), () => this.redis.unlink(keyList));
   }
 
-  /** One page of the members of the set at `key`; iteration is over when the returned cursor is `'0'`. */
   async sscan(key: string, cursor: string | number, options?: { match?: string, count?: number }): Promise<[string, string[]]> {
     const args: (string | number)[] = [];
     if (options?.match) {
@@ -1295,7 +1280,6 @@ export class RedisCacheService {
     return await this.runCommand('SSCAN', { key, cursor }, () => this.redis.sscan(key, cursor, ...(args as ['MATCH', string])));
   }
 
-  /** Log context of a key list: its size and first key, not every key (lists can hold thousands). */
   private keysContext(keys: string[]): Record<string, unknown> {
     return { keysCount: keys.length, firstKey: keys[0] };
   }

@@ -1,4 +1,3 @@
-/** Thrown when Elasticsearch answered with failed shards or after a timeout, so the result is partial. */
 export class ElasticPartialResultsError extends Error {
   constructor(
     readonly collection: string,

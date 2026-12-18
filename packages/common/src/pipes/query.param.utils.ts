@@ -7,7 +7,6 @@ import { BadRequestException } from "@nestjs/common";
  * A param read as one string (e.g. split on commas) must be refused with a 400 before it reaches `.split`.
  */
 
-/** Throws a 400 when the query param `name` is present but not a single string. */
 export function assertSingleStringQueryParam(name: string | undefined, value: unknown): void {
   if (value !== undefined && typeof value !== 'string') {
     throw new BadRequestException(`Query parameter '${name}' must be given once, as a string`);

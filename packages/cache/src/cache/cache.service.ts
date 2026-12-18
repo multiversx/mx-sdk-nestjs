@@ -213,10 +213,6 @@ export class CacheService {
     return this.redisCacheService.decrement(key, ttl);
   }
 
-  /**
-   * The in-memory value, else the Redis one. With `setLocal`, a Redis hit is also kept in memory,
-   * for at most the time it still has to live in Redis.
-   */
   async get<T>(
     key: string,
     options?: CacheGetOptions,
@@ -610,8 +606,7 @@ export class CacheService {
       }
     }
 
-    // a ttl that is not a positive integer (e.g. NaN when `processTtl` is not configured) means "do not cache": Redis
-    // would refuse it
+    // e.g. NaN when `processTtl` is not configured: not cached, Redis would refuse it
     const sets: RedisCommand[] = [];
     for (const [index, key] of keys.entries()) {
       const ttl = ttls[index];
@@ -728,7 +723,6 @@ export class CacheService {
       this.deleteLocal(key);
     }
 
-    // one DEL per batch of keys instead of one per key, still in a single transaction
     const dels: RedisCommand[] = BatchUtils.splitArrayIntoChunks(keys, REDIS_DEL_BATCH_SIZE).map(batch => ['del', ...batch]);
     await this.redisCacheService.multiOrThrow(dels);
   }

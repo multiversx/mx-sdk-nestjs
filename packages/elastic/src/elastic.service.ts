@@ -22,10 +22,6 @@ export class ElasticService {
     private readonly metricsService: MetricsService,
   ) { }
 
-  /**
-   * `_count` of the documents matching `elasticQuery` in `collection` (one index, or several as an array).
-   * By default a partial count (failed shards, timeout) is returned as is; pass `throwOnPartial: true` to throw instead.
-   */
   async getCount(collection: string | string[], elasticQuery: ElasticQuery | undefined = undefined, options?: ElasticCountOptions) {
     const index = this.toIndex(collection);
     const url = `${this.options.url}/${index}/_count`;
@@ -47,11 +43,7 @@ export class ElasticService {
     return count;
   }
 
-  /**
-   * Runs `aggregations` (the `aggs` of a `_search` body) on the documents matching `elasticQuery`, without returning hits,
-   * and returns the `aggregations` of the answer. Throws an `ElasticPartialResultsError` on failed shards or a timeout,
-   * unless `allowPartialResults` is set.
-   */
+  /** Runs `aggregations` without returning hits; throws an `ElasticPartialResultsError` on a partial answer unless `allowPartialResults`. */
   async aggregate<TAggregations = Record<string, any>>(
     collection: string | string[],
     aggregations: Record<string, any>,
@@ -86,7 +78,6 @@ export class ElasticService {
     return result.data?.aggregations ?? {};
   }
 
-  /** Approximate number of distinct values of `field` (`cardinality` aggregation). */
   async getCardinality(collection: string | string[], field: string, elasticQuery?: ElasticQuery, options?: ElasticCardinalityOptions): Promise<number> {
     const cardinality: Record<string, any> = { field };
     if (options?.precisionThreshold !== undefined) {
@@ -97,16 +88,14 @@ export class ElasticService {
     return Number(aggregations.result?.value ?? 0);
   }
 
-  /** Sum of `field` over the matching documents (`sum` aggregation). */
   async getSum(collection: string | string[], field: string, elasticQuery?: ElasticQuery, options?: ElasticAggregationOptions): Promise<number> {
     const aggregations = await this.aggregate<{ result?: { value: number | null } }>(collection, { result: { sum: { field } } }, elasticQuery, options);
     return Number(aggregations.result?.value ?? 0);
   }
 
   /**
-   * Number of documents matching each query, keyed like `queries`, with one `_search` (`filters` aggregation) instead of one
-   * `_count` per query. A query is an `ElasticQuery` or a raw query clause (e.g. `{ range: { timestamp: { gte: 0 } } }`;
-   * an empty object is not a valid clause: use `{ match_all: {} }` or `ElasticQuery.create()` to count every document).
+   * Counts for several queries in one `_search` (`filters` aggregation). A raw clause `{}` is not valid: use
+   * `{ match_all: {} }` or `ElasticQuery.create()` to count every document.
    */
   async getCounts<TKey extends string>(
     collection: string | string[],
