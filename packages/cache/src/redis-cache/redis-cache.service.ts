@@ -364,6 +364,10 @@ export class RedisCacheService {
   }
 
   async scan(pattern: string, count: number = RedisCacheService.SCAN_COUNT): Promise<string[]> {
+    if (!(Number.isSafeInteger(count) && count > 0)) {
+      throw new Error(`Redis SCAN count must be a positive integer, got ${count}`);
+    }
+
     return await this.runCommand('SCAN', { pattern }, async () => {
       const found: string[] = [];
       let cursor = '0';

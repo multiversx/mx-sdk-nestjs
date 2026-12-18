@@ -324,6 +324,11 @@ describe('RedisCacheService multiOrThrow and typed commands', () => {
       expect(setRedisDuration).toHaveBeenCalledWith('SCAN', expect.any(Number));
     });
 
+    it.each([0, -1, 1.5, NaN])('scan refuses the count %p without calling redis', async (count) => {
+      await expect(redisCacheService.scan('prefix:*', count)).rejects.toThrow(`Redis SCAN count must be a positive integer, got ${count}`);
+      expect(redis.scan).not.toHaveBeenCalled();
+    });
+
     it('sscan passes the cursor, match and count', async () => {
       await expect(redisCacheService.sscan('set', 0, { match: 'erd*', count: 100 })).resolves.toEqual(['5', ['a', 'b']]);
       await redisCacheService.sscan('set', '5');
