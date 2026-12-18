@@ -363,17 +363,20 @@ export class RedisCacheService {
     return value;
   }
 
-  async scan(pattern: string): Promise<string[]> {
-    const found: string[] = [];
-    let cursor = '0';
-    do {
-      const reply = await this.redis.scan(cursor, 'MATCH', pattern);
+  async scan(pattern: string, count: number = RedisCacheService.SCAN_COUNT): Promise<string[]> {
+    return await this.runCommand('SCAN', { pattern }, async () => {
+      const found: string[] = [];
+      let cursor = '0';
+      do {
+        const [nextCursor, keys] = await this.redis.scan(cursor, 'MATCH', pattern, 'COUNT', count);
+        cursor = nextCursor;
+        for (const key of keys) {
+          found.push(key);
+        }
+      } while (cursor !== '0');
 
-      cursor = reply[0];
-      found.push(...reply[1]);
-    } while (cursor !== '0');
-
-    return found;
+      return found;
+    });
   }
 
   async increment(
@@ -1266,6 +1269,15 @@ export class RedisCacheService {
     }
 
     return await this.runCommand('UNLINK', this.keysContext(keyList), () => this.redis.unlink(keyList));
+  }
+
+  async exists(keys: string | string[]): Promise<number> {
+    const keyList = Array.isArray(keys) ? keys : [keys];
+    if (keyList.length === 0) {
+      return 0;
+    }
+
+    return await this.runCommand('EXISTS', this.keysContext(keyList), () => this.redis.exists(keyList));
   }
 
   async sscan(key: string, cursor: string | number, options?: { match?: string, count?: number }): Promise<[string, string[]]> {

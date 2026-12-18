@@ -299,6 +299,15 @@ describe('ElasticService counts and aggregations', () => {
       expect(post.mock.calls[0][0]).toBe('http://elastic/a/_search?allow_partial_search_results=true');
     });
 
+    it('accepts a raw query clause', async () => {
+      post.mockResolvedValue({ data: { _shards: shardsOk, aggregations: { result: { value: 7 } } } });
+      const raw = { bool: { filter: [{ terms: { token: ['A', 'B'] } }] } };
+
+      await expect(elasticService.getSum('history', 'balance', raw)).resolves.toBe(7);
+
+      expect(post.mock.calls[0][1].query).toBe(raw);
+    });
+
     it('returns an empty object when there are no aggregations', async () => {
       post.mockResolvedValue({ data: { _shards: shardsOk } });
 
@@ -349,5 +358,14 @@ describe('ElasticService counts and aggregations', () => {
 
       await expect(elasticService.getCounts('transactions', { all: {}, recent: {} })).rejects.toThrow("Elastic counts on 'transactions' have no bucket 'recent'");
     });
+  });
+});
+
+describe('ElasticPartialResultsError.throwIfPartial', () => {
+  it('throws on failed shards or a timeout, not on a complete answer', () => {
+    expect(() => ElasticPartialResultsError.throwIfPartial('a,b', { _shards: { failed: 0 }, timed_out: false })).not.toThrow();
+    expect(() => ElasticPartialResultsError.throwIfPartial('a,b', undefined)).not.toThrow();
+    expect(() => ElasticPartialResultsError.throwIfPartial('a,b', { _shards: { failed: 2 } })).toThrow("Elastic results on 'a,b' are partial (failed shards: 2, timed out: false)");
+    expect(() => ElasticPartialResultsError.throwIfPartial('a', { timed_out: true })).toThrow(ElasticPartialResultsError);
   });
 });

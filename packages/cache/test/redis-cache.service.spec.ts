@@ -139,6 +139,8 @@ describe('RedisCacheService multiOrThrow and typed commands', () => {
       pfmerge: jest.fn().mockResolvedValue('OK'),
       unlink: jest.fn().mockResolvedValue(2),
       sscan: jest.fn().mockResolvedValue(['5', ['a', 'b']]),
+      exists: jest.fn().mockResolvedValue(2),
+      scan: jest.fn(),
     };
     redisCacheService = new RedisCacheService(redis as unknown as Redis, { setRedisDuration } as unknown as MetricsService);
   });
@@ -296,6 +298,30 @@ describe('RedisCacheService multiOrThrow and typed commands', () => {
       await expect(redisCacheService.unlink([])).resolves.toBe(0);
       expect(redis.unlink).toHaveBeenCalledTimes(1);
       expect(redis.unlink).toHaveBeenCalledWith(['a', 'b']);
+    });
+
+    it('exists counts the existing keys, without calling redis for none', async () => {
+      await expect(redisCacheService.exists(['a', 'b'])).resolves.toBe(2);
+      await expect(redisCacheService.exists([])).resolves.toBe(0);
+      expect(redis.exists.mock.calls).toEqual([[['a', 'b']]]);
+      expect(setRedisDuration).toHaveBeenCalledWith('EXISTS', expect.any(Number));
+    });
+
+    it('scan returns every matching key, 1000 per SCAN by default', async () => {
+      redis.scan
+        .mockResolvedValueOnce(['3', ['a', 'b']])
+        .mockResolvedValueOnce(['0', ['c']])
+        .mockResolvedValueOnce(['0', ['d']]);
+
+      await expect(redisCacheService.scan('prefix:*')).resolves.toEqual(['a', 'b', 'c']);
+      await expect(redisCacheService.scan('other:*', 50)).resolves.toEqual(['d']);
+
+      expect(redis.scan.mock.calls).toEqual([
+        ['0', 'MATCH', 'prefix:*', 'COUNT', 1000],
+        ['3', 'MATCH', 'prefix:*', 'COUNT', 1000],
+        ['0', 'MATCH', 'other:*', 'COUNT', 50],
+      ]);
+      expect(setRedisDuration).toHaveBeenCalledWith('SCAN', expect.any(Number));
     });
 
     it('sscan passes the cursor, match and count', async () => {

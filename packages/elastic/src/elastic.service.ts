@@ -35,7 +35,7 @@ export class ElasticService {
     this.metricsService.setElasticDuration(index, ElasticMetricType.count, profiler.duration);
 
     if (options?.throwOnPartial) {
-      this.assertComplete(index, result.data);
+      ElasticPartialResultsError.throwIfPartial(index, result.data);
     }
 
     const count = result.data.count;
@@ -47,7 +47,7 @@ export class ElasticService {
   async aggregate<TAggregations = Record<string, any>>(
     collection: string | string[],
     aggregations: Record<string, any>,
-    elasticQuery?: ElasticQuery,
+    elasticQuery?: ElasticQuery | Record<string, any>,
     options?: ElasticAggregationOptions,
   ): Promise<TAggregations> {
     const index = this.toIndex(collection);
@@ -60,7 +60,7 @@ export class ElasticService {
       aggs: aggregations,
     };
     if (elasticQuery) {
-      body.query = elasticQuery.toJson().query;
+      body.query = this.toQueryClause(elasticQuery);
     }
 
     const profiler = new PerformanceProfiler();
@@ -72,13 +72,13 @@ export class ElasticService {
     this.metricsService.setElasticDuration(index, ElasticMetricType.count, profiler.duration);
 
     if (!allowPartialResults) {
-      this.assertComplete(index, result.data);
+      ElasticPartialResultsError.throwIfPartial(index, result.data);
     }
 
     return result.data?.aggregations ?? {};
   }
 
-  async getCardinality(collection: string | string[], field: string, elasticQuery?: ElasticQuery, options?: ElasticCardinalityOptions): Promise<number> {
+  async getCardinality(collection: string | string[], field: string, elasticQuery?: ElasticQuery | Record<string, any>, options?: ElasticCardinalityOptions): Promise<number> {
     const cardinality: Record<string, any> = { field };
     if (options?.precisionThreshold !== undefined) {
       cardinality.precision_threshold = options.precisionThreshold;
@@ -88,7 +88,7 @@ export class ElasticService {
     return Number(aggregations.result?.value ?? 0);
   }
 
-  async getSum(collection: string | string[], field: string, elasticQuery?: ElasticQuery, options?: ElasticAggregationOptions): Promise<number> {
+  async getSum(collection: string | string[], field: string, elasticQuery?: ElasticQuery | Record<string, any>, options?: ElasticAggregationOptions): Promise<number> {
     const aggregations = await this.aggregate<{ result?: { value: number | null } }>(collection, { result: { sum: { field } } }, elasticQuery, options);
     return Number(aggregations.result?.value ?? 0);
   }
@@ -109,8 +109,8 @@ export class ElasticService {
 
     const index = this.toIndex(collection);
     const filters: Record<string, any> = {};
-    for (const [key, query] of Object.entries(queries)) {
-      filters[key] = query instanceof ElasticQuery ? query.toJson().query : query;
+    for (const key of keys) {
+      filters[key] = this.toQueryClause(queries[key]);
     }
 
     const aggregations = await this.aggregate<{ counts?: { buckets: Record<string, { doc_count: number }> } }>(
@@ -144,12 +144,8 @@ export class ElasticService {
     return collection.join(',');
   }
 
-  private assertComplete(index: string, response: { _shards?: { failed?: number }, timed_out?: boolean } | undefined): void {
-    const failedShards = response?._shards?.failed ?? 0;
-    const timedOut = response?.timed_out === true;
-    if (failedShards > 0 || timedOut) {
-      throw new ElasticPartialResultsError(index, failedShards, timedOut);
-    }
+  private toQueryClause(query: ElasticQuery | Record<string, any>): Record<string, any> {
+    return query instanceof ElasticQuery ? query.toJson().query : query;
   }
 
   async getItem(collection: string, key: string, identifier: string) {
