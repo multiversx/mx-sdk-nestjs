@@ -4,10 +4,13 @@ import { OriginLogger, BatchUtils, PendingExecuter } from '@multiversx/sdk-nestj
 import '@multiversx/sdk-nestjs-common/lib/utils/extensions/array.extensions';
 import { InMemoryCacheService } from '../in-memory-cache/in-memory-cache.service';
 import { RedisCacheService } from '../redis-cache/redis-cache.service';
+import { RedisCommand } from '../redis-cache/redis.transaction.error';
 import { CachingModuleOptions } from '../entities/caching.module.options';
 import { ADDITIONAL_CACHING_OPTIONS } from '../entities/common';
+import { CacheGetOptions } from './cache.get.options';
 
 const REDIS_BATCH_CHUNK_SIZE = 100;
+const REDIS_DEL_BATCH_SIZE = 1000;
 
 @Injectable()
 export class CacheService {
@@ -212,13 +215,26 @@ export class CacheService {
 
   async get<T>(
     key: string,
+    options?: CacheGetOptions,
   ): Promise<T | undefined> {
     const inMemoryCacheValue = this.inMemoryCacheService.get<T>(key);
-    if (inMemoryCacheValue) {
+    if (inMemoryCacheValue !== undefined) {
       return inMemoryCacheValue;
     }
 
-    return await this.redisCacheService.get<T>(key);
+    if (!options?.setLocal) {
+      return await this.redisCacheService.get<T>(key);
+    }
+
+    const { value, remainingTtl } = await this.redisCacheService.getWithRemainingTtl<T>(key);
+    if (value !== undefined) {
+      const localTtl = this.capTtlToRemainingTtl(options.localTtl ?? this.getCacheTtl(), remainingTtl);
+      if (localTtl > 0) {
+        this.setLocal<T>(key, value, localTtl);
+      }
+    }
+
+    return value;
   }
 
   async getMany<T>(
@@ -228,7 +244,7 @@ export class CacheService {
 
     const missingIndexes: number[] = [];
     values.forEach((value, index) => {
-      if (!value) {
+      if (value === undefined) {
         missingIndexes.push(index);
       }
     });
@@ -242,7 +258,7 @@ export class CacheService {
 
     for (const [index, missingIndex] of missingIndexes.entries()) {
       const remoteValue = remoteValues[index];
-      values[missingIndex] = remoteValue ? remoteValue : undefined;
+      values[missingIndex] = remoteValue ?? undefined;
     }
 
     return values;
@@ -590,28 +606,16 @@ export class CacheService {
       }
     }
 
-    const chunks = BatchUtils.splitArrayIntoChunks(
-      keys.map((key, index) => {
-        const element: any = {};
-        element[key] = index;
-        return element;
-      }),
-      25,
-    );
-
-    const sets = [];
-
-    for (const chunk of chunks) {
-      const chunkKeys = chunk.map((element: any) => Object.keys(element)[0]);
-      const chunkValues = chunk.map((element: any) => values[Object.values(element)[0] as number]);
-
-      sets.push(
-        ...chunkKeys.map((key: string, index: number) => {
-          return ['set', key, JSON.stringify(chunkValues[index]), 'ex', ttls[index]];
-        })
-      );
+    // e.g. NaN when `processTtl` is not configured: not cached, Redis would refuse it
+    const sets: RedisCommand[] = [];
+    for (const [index, key] of keys.entries()) {
+      const ttl = ttls[index];
+      if (Number.isSafeInteger(ttl) && ttl > 0) {
+        sets.push(['set', key, JSON.stringify(values[index]), 'ex', ttl]);
+      }
     }
-    await this.redisCacheService.asyncMulti(sets);
+
+    await this.redisCacheService.multiOrThrow(sets);
   }
 
   async batchApplyAll<TIN, TOUT>(
@@ -719,8 +723,8 @@ export class CacheService {
       this.deleteLocal(key);
     }
 
-    const dels = keys.map(key => ['del', key]);
-    await this.redisCacheService.asyncMulti(dels);
+    const dels: RedisCommand[] = BatchUtils.splitArrayIntoChunks(keys, REDIS_DEL_BATCH_SIZE).map(batch => ['del', ...batch]);
+    await this.redisCacheService.multiOrThrow(dels);
   }
 
   private executeWithPendingPromise<T>(
