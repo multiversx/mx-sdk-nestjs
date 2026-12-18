@@ -8,7 +8,6 @@ export * from './utils/decorator.utils';
 export * from './utils/file.utils';
 export * from './utils/locker';
 export * from './utils/retry.utils';
-export * from './utils/memoized.modules';
 export * from './utils/logger.initializer';
 export * from './utils/match.utils';
 export * from './utils/mxnest.constants';
