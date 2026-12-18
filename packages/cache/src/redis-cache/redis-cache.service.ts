@@ -179,7 +179,9 @@ export class RedisCacheService {
       return;
     }
 
-    if (typeof ttl === 'number' && ttl <= 0) {
+    // null means no expiration; any other ttl that is not a positive integer means "do not cache": NaN would otherwise
+    // store the key without an expiration, and Redis refuses a fractional one
+    if (ttl !== null && !(Number.isSafeInteger(ttl) && ttl > 0)) {
       return;
     }
 

@@ -203,6 +203,23 @@ describe('RedisCacheService multiOrThrow and typed commands', () => {
       expect(error.message).toBe('The redis transaction was aborted, no command ran');
     });
 
+    it.each([0, -5, NaN, 1.5])('set does not cache, nor call redis, for the ttl %p', async (ttl) => {
+      redis.set = jest.fn();
+
+      await redisCacheService.set('a', 1, ttl);
+
+      expect(redis.set).not.toHaveBeenCalled();
+    });
+
+    it('set stores without an expiration for a null ttl, with one for a positive integer', async () => {
+      redis.set = jest.fn().mockResolvedValue('OK');
+
+      await redisCacheService.set('a', 1, null);
+      await redisCacheService.set('b', 2, 60);
+
+      expect(redis.set.mock.calls).toEqual([['a', '1'], ['b', '2', 'EX', 60]]);
+    });
+
     it('setMany logs a failed command once instead of losing it silently', async () => {
       exec.mockResolvedValue([[null, 'OK'], [new Error('ERR value is not an integer or out of range'), null]]);
       const logError = jest.spyOn((redisCacheService as any).logger, 'error').mockImplementation(() => { });
