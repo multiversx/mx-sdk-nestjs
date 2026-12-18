@@ -1,5 +1,5 @@
 import { ArgumentMetadata, BadRequestException, PipeTransform } from "@nestjs/common";
-import { splitQueryParam } from "./parse.single.string.pipe";
+import { splitQueryParam } from "./query.param.utils";
 
 export class ParseEnumArrayPipe<T extends { [name: string]: any }> implements PipeTransform<string | undefined, Promise<string[] | undefined>> {
   constructor(private readonly type: T) { }

@@ -1,6 +1,6 @@
 import { ArgumentMetadata, BadRequestException, PipeTransform } from "@nestjs/common";
 import { TokenUtils } from "../utils/token.utils";
-import { splitQueryParam } from "./parse.single.string.pipe";
+import { splitQueryParam } from "./query.param.utils";
 
 export class ParseNftArrayPipe implements PipeTransform<string | string[] | undefined, Promise<string | string[] | undefined>> {
 

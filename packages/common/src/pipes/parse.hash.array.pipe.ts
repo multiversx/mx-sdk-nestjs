@@ -3,7 +3,7 @@ import {
   BadRequestException,
   PipeTransform,
 } from "@nestjs/common";
-import { splitQueryParam } from "./parse.single.string.pipe";
+import { splitQueryParam } from "./query.param.utils";
 
 export class ParseHashArrayPipe
   implements

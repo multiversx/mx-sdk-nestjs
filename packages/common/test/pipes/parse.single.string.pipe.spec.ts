@@ -1,6 +1,7 @@
 import "../../src/utils/extensions/array.extensions";
 import { ArgumentMetadata, BadRequestException, ExecutionContext } from "@nestjs/common";
-import { ParseSingleStringPipe, SingleStringQueryGuard, splitQueryParam } from "../../src/pipes/parse.single.string.pipe";
+import { ParseSingleStringPipe, SingleStringQueryGuard } from "../../src/pipes/parse.single.string.pipe";
+import { splitQueryParam } from "../../src/pipes/query.param.utils";
 import { ParseArrayPipe } from "../../src/pipes/parse.array.pipe";
 import { ParseRecordPipe } from "../../src/pipes/parse.record.pipe";
 import { ParseAddressArrayPipe } from "../../src/pipes/parse.address.array.pipe";

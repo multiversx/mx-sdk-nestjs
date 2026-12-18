@@ -1,5 +1,5 @@
 import { ArgumentMetadata, BadRequestException, PipeTransform } from "@nestjs/common";
-import { assertSingleStringQueryParam } from "./parse.single.string.pipe";
+import { assertSingleStringQueryParam } from "./query.param.utils";
 
 export class ParseRecordPipe implements PipeTransform<string | undefined, Promise<Record<string, string> | undefined>> {
   transform(value: string | undefined, metadata: ArgumentMetadata): Promise<Record<string, string> | undefined> {
