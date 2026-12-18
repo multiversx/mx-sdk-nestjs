@@ -1,5 +1,6 @@
 import { ArgumentMetadata, BadRequestException, PipeTransform } from "@nestjs/common";
 import { ParseArrayPipeOptions } from "./entities/parse.array.options";
+import { assertSingleStringQueryParam } from "./query.param.utils";
 
 export class ParseArrayPipe implements PipeTransform<string | undefined, Promise<string[] | undefined>> {
   private readonly options: ParseArrayPipeOptions;
@@ -14,6 +15,8 @@ export class ParseArrayPipe implements PipeTransform<string | undefined, Promise
       if (value === undefined || (!this.options.allowEmptyString && value === '')) {
         return resolve(undefined);
       }
+
+      assertSingleStringQueryParam(metadata.data, value);
 
       const valueArray = value.split(',');
 

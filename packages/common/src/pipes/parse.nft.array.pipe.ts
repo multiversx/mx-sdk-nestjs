@@ -1,5 +1,6 @@
 import { ArgumentMetadata, BadRequestException, PipeTransform } from "@nestjs/common";
 import { TokenUtils } from "../utils/token.utils";
+import { splitQueryParam } from "./query.param.utils";
 
 export class ParseNftArrayPipe implements PipeTransform<string | string[] | undefined, Promise<string | string[] | undefined>> {
 
@@ -9,7 +10,7 @@ export class ParseNftArrayPipe implements PipeTransform<string | string[] | unde
         return resolve(undefined);
       }
 
-      const values = Array.isArray(value) ? value : value.split(',');
+      const values = splitQueryParam(metadata.data, value);
 
       for (const value of values) {
         if (!TokenUtils.isNft(value)) {

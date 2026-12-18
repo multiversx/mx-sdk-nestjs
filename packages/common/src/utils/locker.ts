@@ -20,27 +20,32 @@ export class Locker {
 
     ContextTracker.assign({ origin: key });
 
+    let result: LockResult;
     try {
       await func();
-
-      profiler.stop();
-      cpuProfiler?.stop(log ? `Running ${key}` : undefined);
-
-      MetricsService.setJobResult(key, 'success', profiler.duration);
-
-      return LockResult.SUCCESS;
+      result = LockResult.SUCCESS;
     } catch (error) {
       logger.error(`Error running ${key}`);
       logger.error(error);
-
-      profiler.stop();
-      cpuProfiler?.stop(log ? `Running ${key}` : undefined);
-
-      MetricsService.setJobResult(key, 'error', profiler.duration);
-
-      return LockResult.ERROR;
+      result = LockResult.ERROR;
     } finally {
       Locker.lockSet.delete(key);
+    }
+
+    profiler.stop();
+    cpuProfiler?.stop(log ? `Running ${key}` : undefined);
+
+    Locker.setJobResult(key, result === LockResult.SUCCESS ? 'success' : 'error', profiler.duration);
+
+    return result;
+  }
+
+  private static setJobResult(key: string, result: 'success' | 'error', duration: number): void {
+    try {
+      MetricsService.setJobResult(key, result, duration);
+    } catch {
+      // job metrics only exist once a MetricsService was created (not in unit tests);
+      // a metric failure must not change the job result
     }
   }
 }
