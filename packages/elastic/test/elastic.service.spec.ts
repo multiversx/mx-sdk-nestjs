@@ -308,6 +308,14 @@ describe('ElasticService counts and aggregations', () => {
       expect(post.mock.calls[0][1].query).toBe(raw);
     });
 
+    it('sends an empty raw query clause as match_all', async () => {
+      post.mockResolvedValue({ data: { _shards: shardsOk, aggregations: { result: { value: 7 } } } });
+
+      await elasticService.getSum('history', 'balance', {});
+
+      expect(post.mock.calls[0][1].query).toEqual({ match_all: {} });
+    });
+
     it('returns an empty object when there are no aggregations', async () => {
       post.mockResolvedValue({ data: { _shards: shardsOk } });
 
@@ -329,14 +337,14 @@ describe('ElasticService counts and aggregations', () => {
     });
 
     it('getCounts counts several queries in one request, keyed', async () => {
-      post.mockResolvedValue({ data: { _shards: shardsOk, aggregations: { counts: { buckets: { all: { doc_count: 10 }, recent: { doc_count: 3 } } } } } });
+      post.mockResolvedValue({ data: { _shards: shardsOk, aggregations: { counts: { buckets: { all: { doc_count: 10 }, recent: { doc_count: 3 }, any: { doc_count: 10 } } } } } });
       const all = ElasticQuery.create();
       const recent = { range: { timestamp: { gte: 100 } } };
 
-      const counts = await elasticService.getCounts('transactions', { all, recent });
+      const counts = await elasticService.getCounts('transactions', { all, recent, any: {} });
 
-      expect(counts).toEqual({ all: 10, recent: 3 });
-      expect(post.mock.calls[0][1].aggs).toEqual({ counts: { filters: { filters: { all: all.toJson().query, recent } } } });
+      expect(counts).toEqual({ all: 10, recent: 3, any: 10 });
+      expect(post.mock.calls[0][1].aggs).toEqual({ counts: { filters: { filters: { all: all.toJson().query, recent, any: { match_all: {} } } } } });
       expect(post.mock.calls[0][1].query).toBeUndefined();
     });
 

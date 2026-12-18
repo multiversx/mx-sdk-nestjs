@@ -93,10 +93,7 @@ export class ElasticService {
     return Number(aggregations.result?.value ?? 0);
   }
 
-  /**
-   * Counts for several queries in one `_search` (`filters` aggregation). A raw clause `{}` is not valid: use
-   * `{ match_all: {} }` or `ElasticQuery.create()` to count every document.
-   */
+  /** Counts for several queries in one `_search` (`filters` aggregation); a raw clause `{}` counts every document. */
   async getCounts<TKey extends string>(
     collection: string | string[],
     queries: Record<TKey, ElasticQuery | Record<string, any>>,
@@ -145,7 +142,12 @@ export class ElasticService {
   }
 
   private toQueryClause(query: ElasticQuery | Record<string, any>): Record<string, any> {
-    return query instanceof ElasticQuery ? query.toJson().query : query;
+    if (query instanceof ElasticQuery) {
+      return query.toJson().query;
+    }
+
+    // Elasticsearch refuses an empty clause
+    return Object.keys(query).length === 0 ? { match_all: {} } : query;
   }
 
   async getItem(collection: string, key: string, identifier: string) {
