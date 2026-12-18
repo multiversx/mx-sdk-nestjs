@@ -4,7 +4,6 @@ import { ContextTracker } from "./context.tracker";
 
 export class Locker {
   private static lockSet: Set<string> = new Set();
-  private static metricsErrorLogged = false;
 
   static async lock(key: string, func: () => Promise<void>, log: boolean = false): Promise<LockResult> {
     const logger = new Logger('Lock');
@@ -48,12 +47,8 @@ export class Locker {
   private static setJobResult(key: string, result: 'success' | 'error', duration: number): void {
     try {
       MetricsService.setJobResult(key, result, duration);
-    } catch (error) {
-      // logged once: without a MetricsService instance (unit tests) every job would log it
-      if (!Locker.metricsErrorLogged) {
-        Locker.metricsErrorLogged = true;
-        new Logger('Lock').debug(`Job metrics could not be recorded: ${error}`);
-      }
+    } catch {
+      // ignored: a missing metric must not change the result of the job
     }
   }
 }
