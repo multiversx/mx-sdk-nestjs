@@ -184,9 +184,10 @@ export class CacheService {
   zIncrementRemote(
     key: string,
     increment: number,
-    member: string
+    member: string,
+    ttl: number | null = null,
   ): Promise<string> {
-    return this.redisCacheService.zincrby(key, member, increment);
+    return this.redisCacheService.zincrby(key, member, increment, ttl);
   }
 
   zRangeRemote(
@@ -539,6 +540,14 @@ export class CacheService {
     await this.redisCacheService.sadd(key, ...values);
   }
 
+  /**
+   * Adds the values to the set in redis and sets its ttl in the same transaction.
+   * The ttl, in seconds, must be a positive integer and is refreshed on every write.
+   */
+  async setAddRemoteWithTtl(key: string, values: string[], ttl: number): Promise<number> {
+    return await this.redisCacheService.saddWithTtl(key, values, ttl);
+  }
+
   async setCountRemote(key: string): Promise<number> {
     return await this.redisCacheService.scard(key);
   }
@@ -556,24 +565,27 @@ export class CacheService {
     field: string,
     value: T,
     cacheNullable: boolean = true,
+    ttl: number | null = null,
   ): Promise<number> {
-    return await this.redisCacheService.hset<T>(hash, field, value, cacheNullable);
+    return await this.redisCacheService.hset<T>(hash, field, value, cacheNullable, ttl);
   }
 
   async hashSetManyRemote(
     hash: string,
     fieldsValues: [string, any][],
     cacheNullable: boolean = true,
+    ttl: number | null = null,
   ): Promise<number> {
-    return await this.redisCacheService.hsetMany(hash, fieldsValues, cacheNullable);
+    return await this.redisCacheService.hsetMany(hash, fieldsValues, cacheNullable, ttl);
   }
 
   async hashIncrementRemote(
     hash: string,
     field: string,
     increment: number | string,
+    ttl: number | null = null,
   ): Promise<number> {
-    return await this.redisCacheService.hincrby(hash, field, increment);
+    return await this.redisCacheService.hincrby(hash, field, increment, ttl);
   }
 
   async hashKeysRemote(hash: string): Promise<string[]> {

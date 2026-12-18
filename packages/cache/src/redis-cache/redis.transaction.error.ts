@@ -33,6 +33,7 @@ export class RedisTransactionError extends Error {
       return first ? `The redis transaction was aborted, no command ran: ${first.error.message}` : 'The redis transaction was aborted, no command ran';
     }
 
-    return `${errors.length} of ${commandsCount} commands failed in the redis transaction, first #${first?.index} ${first?.command}: ${first?.error.message}`;
+    const command = first?.command ? ` ${first.command}` : '';
+    return `${errors.length} of ${commandsCount} commands failed in the redis transaction, first #${first?.index}${command}: ${first?.error.message}`;
   }
 }

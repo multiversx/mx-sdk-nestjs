@@ -201,6 +201,18 @@ export class ConfigService {
   - `commands`: The commands to run in one MULTI/EXEC, e.g. `[['set', 'key', 'value', 'EX', 60], ['incr', 'counter']]`.
 - **Returns:** A `Promise` that resolves to the result of every command. When any command fails, or the transaction is discarded (EXECABORT), it rejects with a `RedisTransactionError` listing every failed command (`errors`), the results of the others (`results`) and whether nothing ran (`aborted`). Redis has no rollback: the commands that did not fail stay applied. It replaces the deprecated `asyncMulti`, which returns `[error, result]` pairs without throwing.
 
+#### `saddWithTtl(key: string, values: string[], ttl: number): Promise<number>`
+
+- **Parameters:**
+  - `key`: The key of the set.
+  - `values`: The values to add. Nothing is written when the list is empty.
+  - `ttl`: Time-to-live in seconds, set in the same transaction as the write and refreshed on every write. Must be a positive integer.
+- **Returns:** A `Promise` that resolves to the number of values added to the set.
+
+#### Optional ttl on write methods
+
+`increment`, `decrement`, `incrby`, `hset`, `hsetMany`, `hincrby`, `zadd`, `zincrby` and `rpush` accept an optional trailing `ttl` in seconds. When it is positive, the write and `EXPIRE` run in one `MULTI/EXEC` transaction, so the key can never be left without an expiration, and the expiration is refreshed on every write (sliding). Without a ttl (`null` or omitted), the command runs alone and the key's current expiration is left unchanged, so a new key is created without one. A ttl that is not a positive integer (`0`, negative, fractional, a string) throws before writing. Unlike `set`, which skips the write when the ttl is `0` or below, these methods throw, since they cannot skip a write and still return its result. Redis transactions do not roll back: if the write fails at execution time (for example `WRONGTYPE`), `EXPIRE` still applies to the existing key.
+
 **Note:** These are just some of the methods available in the `RedisCacheService` class.
 
 ## Cache Service
@@ -294,6 +306,16 @@ Examples:
   - `createValueFunc`: A function that creates the new value for the key.
   - `ttl`: Time-to-live for the cached item in seconds.
   - `cacheNullable` (optional): If set to `false`, the method will not cache null or undefined values. Default: `true`
+
+#### `setAddRemoteWithTtl(key: string, values: string[], ttl: number): Promise<number>`
+
+- **Parameters:**
+  - `key`: The key of the set in Redis.
+  - `values`: The values to add. Nothing is written when the list is empty.
+  - `ttl`: Time-to-live in seconds, set in the same transaction as the write and refreshed on every write. Must be a positive integer.
+- **Returns:** A `Promise` that resolves to the number of values added to the set.
+
+`incrementRemote`, `decrementRemote`, `zIncrementRemote`, `hashSetRemote`, `hashSetManyRemote` and `hashIncrementRemote` accept the same optional trailing `ttl` as the `RedisCacheService` write methods.
 
 #### ... (and many more)
 

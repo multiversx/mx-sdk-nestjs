@@ -1,4 +1,4 @@
-import Redis from 'ioredis';
+import Redis, { ChainableCommander } from 'ioredis';
 import { Inject, Injectable } from '@nestjs/common';
 import { MetricsService, PerformanceProfiler } from '@multiversx/sdk-nestjs-monitoring';
 import { OriginLogger } from '@multiversx/sdk-nestjs-common';
@@ -209,7 +209,7 @@ export class RedisCacheService {
     ttl: number,
     cacheNullable: boolean = true,
   ): Promise<void> {
-    // a ttl that is not a positive integer means "do not cache", like `set`: Redis would refuse it
+    // a ttl that is not a positive integer means "do not cache": Redis would refuse it
     if (!(Number.isSafeInteger(ttl) && ttl > 0)) {
       return;
     }
@@ -383,11 +383,7 @@ export class RedisCacheService {
   ): Promise<number> {
     const performanceProfiler = new PerformanceProfiler();
     try {
-      const newValue = await this.redis.incr(key);
-      if (ttl) {
-        await this.expire(key, ttl);
-      }
-      return newValue;
+      return await this.withTtl<number>(key, ttl, client => client.incr(key));
     } catch (error) {
       if (error instanceof Error) {
         this.logger.error('RedisCache - An error occurred while trying to increment redis key.', {
@@ -405,10 +401,11 @@ export class RedisCacheService {
   async incrby(
     key: string,
     value: number | string,
+    ttl: number | null = null,
   ): Promise<number> {
     const performanceProfiler = new PerformanceProfiler();
     try {
-      return await this.redis.incrby(key, value);
+      return await this.withTtl<number>(key, ttl, client => client.incrby(key, value));
     } catch (error) {
       if (error instanceof Error) {
         this.logger.error('RedisCache - An error occurred while trying to incrby redis key.', {
@@ -429,11 +426,7 @@ export class RedisCacheService {
   ): Promise<number> {
     const performanceProfiler = new PerformanceProfiler();
     try {
-      const newValue = await this.redis.decr(key);
-      if (ttl) {
-        await this.expire(key, ttl);
-      }
-      return newValue;
+      return await this.withTtl<number>(key, ttl, client => client.decr(key));
     } catch (error) {
       if (error instanceof Error) {
         this.logger.error('RedisCache - An error occurred while trying to decrement redis key.', {
@@ -507,13 +500,14 @@ export class RedisCacheService {
     field: string,
     value: T,
     cacheNullable: boolean = true,
+    ttl: number | null = null,
   ): Promise<number> {
     const performanceProfiler = new PerformanceProfiler();
     try {
       if (!cacheNullable && value == null) {
         return 0;
       }
-      return await this.redis.hset(hash, field, JSON.stringify(value));
+      return await this.withTtl<number>(hash, ttl, client => client.hset(hash, field, JSON.stringify(value)));
     } catch (error) {
       if (error instanceof Error) {
         this.logger.error('An error occurred while trying to hset in redis.', {
@@ -532,6 +526,7 @@ export class RedisCacheService {
     hash: string,
     fieldsValues: [string, any][],
     cacheNullable: boolean = true,
+    ttl: number | null = null,
   ): Promise<number> {
     const performanceProfiler = new PerformanceProfiler();
     try {
@@ -545,7 +540,7 @@ export class RedisCacheService {
       if (hashMap.size === 0) {
         return 0;
       }
-      return await this.redis.hset(hash, hashMap);
+      return await this.withTtl<number>(hash, ttl, client => client.hset(hash, hashMap));
     } catch (error) {
       if (error instanceof Error) {
         this.logger.error('An error occurred while trying to hset many in redis.', {
@@ -564,10 +559,11 @@ export class RedisCacheService {
     hash: string,
     field: string,
     value: number | string,
+    ttl: number | null = null,
   ): Promise<number> {
     const performanceProfiler = new PerformanceProfiler();
     try {
-      return await this.redis.hincrby(hash, field, value);
+      return await this.withTtl<number>(hash, ttl, client => client.hincrby(hash, field, value));
     } catch (error) {
       if (error instanceof Error) {
         this.logger.error('An error occurred while trying to hincrby in redis.', {
@@ -607,10 +603,11 @@ export class RedisCacheService {
     member: string,
     value: number,
     options: string[] = [],
+    ttl: number | null = null,
   ): Promise<string | number> {
     const performanceProfiler = new PerformanceProfiler();
     try {
-      return await this.redis.zadd(key, ...options, value, member);
+      return await this.withTtl<string | number>(key, ttl, client => client.zadd(key, ...options, value, member));
     } catch (error) {
       if (error instanceof Error) {
         this.logger.error('An error occurred while trying to zadd in redis.', {
@@ -631,10 +628,11 @@ export class RedisCacheService {
     key: string,
     member: string,
     increment: number,
+    ttl: number | null = null,
   ): Promise<string> {
     const performanceProfiler = new PerformanceProfiler();
     try {
-      return await this.redis.zincrby(key, increment, member);
+      return await this.withTtl<string>(key, ttl, client => client.zincrby(key, increment, member));
     } catch (error) {
       if (error instanceof Error) {
         this.logger.error('An error occurred while trying to zincrby in redis.', {
@@ -729,6 +727,47 @@ export class RedisCacheService {
           exception: error?.toString(),
           key,
           ...values,
+        });
+      }
+      throw error;
+    } finally {
+      performanceProfiler.stop();
+      this.metricsService.setRedisDuration('SADD', performanceProfiler.duration);
+    }
+  }
+
+  /**
+   * Adds the values to a set and sets the key's expiration in the same transaction,
+   * so the set can never be left without a ttl.
+   *
+   * @param key - The key of the set.
+   * @param values - The values to add. Nothing is written when empty.
+   * @param ttl - The ttl in seconds, applied on every write (sliding expiration). Must be a positive integer.
+   * @returns The number of values that were added to the set.
+   */
+  async saddWithTtl(
+    key: string,
+    values: string[],
+    ttl: number,
+  ): Promise<number> {
+    if (!Number.isSafeInteger(ttl) || ttl <= 0) {
+      throw new Error(`saddWithTtl requires a positive integer ttl in seconds, got ${ttl}`);
+    }
+
+    if (values.length === 0) {
+      return 0;
+    }
+
+    const performanceProfiler = new PerformanceProfiler();
+    try {
+      return await this.withTtl<number>(key, ttl, client => client.sadd(key, values));
+    } catch (error) {
+      if (error instanceof Error) {
+        this.logger.error('An error occurred while trying to sadd with ttl in redis.', {
+          exception: error?.toString(),
+          key,
+          valuesCount: values.length,
+          ttl,
         });
       }
       throw error;
@@ -995,11 +1034,11 @@ export class RedisCacheService {
     }
   }
 
-  async rpush(key: string, items: any): Promise<void> {
+  async rpush(key: string, items: any, ttl: number | null = null): Promise<void> {
     const performanceProfiler = new PerformanceProfiler();
     try {
       if (items?.length > 0) {
-        await this.redis.rpush(key, items);
+        await this.withTtl<number>(key, ttl, client => client.rpush(key, items));
       }
     } catch (error) {
       if (error instanceof Error) {
@@ -1007,6 +1046,9 @@ export class RedisCacheService {
           exception: error?.toString(),
           key,
         });
+      }
+      if (ttl != null) {
+        throw error;
       }
     } finally {
       performanceProfiler.stop();
@@ -1090,6 +1132,50 @@ export class RedisCacheService {
   }
 
   /**
+   * Runs a write command, and when a positive ttl is given, runs it together with EXPIRE
+   * in one MULTI/EXEC transaction, so the key can never be left without an expiration.
+   * The expiration is applied on every write (sliding). Without a ttl (null or undefined), the command
+   * runs alone and the key's current expiration is left unchanged. A ttl that is not a positive safe
+   * integer (0, negative, fractional, a string) throws before writing.
+   *
+   * `write` must issue exactly one command on the client it receives: the redis client itself
+   * without a ttl, or the MULTI transaction with a ttl.
+   *
+   * MULTI/EXEC has no rollback: when the command fails at execution time (for example WRONGTYPE),
+   * EXPIRE still runs on the existing key. The error is thrown either way.
+   */
+  private async withTtl<T>(
+    key: string,
+    ttl: number | null | undefined,
+    write: (client: Redis | ChainableCommander) => unknown,
+  ): Promise<T> {
+    if (ttl == null) {
+      return await write(this.redis) as T;
+    }
+
+    if (!Number.isSafeInteger(ttl) || ttl <= 0) {
+      throw new Error(`The ttl must be a positive integer number of seconds, got ${ttl}`);
+    }
+
+    const multi = this.redis.multi();
+    write(multi);
+    multi.expire(key, ttl);
+
+    try {
+      const [result] = await this.execOrThrow(multi);
+      return result as T;
+    } catch (error) {
+      // one logical write: throw the error of the command itself (e.g. WRONGTYPE, or the cause of an EXECABORT), as
+      // the same method without a ttl does
+      if (error instanceof RedisTransactionError && error.errors.length > 0) {
+        throw error.errors[0].error;
+      }
+
+      throw error;
+    }
+  }
+
+  /**
    * Runs `commands` in one MULTI/EXEC and returns their results. Throws a `RedisTransactionError` listing every failed
    * command when any of them fails, or when the transaction is discarded (EXECABORT, e.g. OOM): Redis has no rollback,
    * so the commands that did not fail stay applied. Redis runs the whole transaction at once: a very large one delays
@@ -1110,28 +1196,39 @@ export class RedisCacheService {
     }
 
     // checked before anything is sent: ioredis would fail on it with an unclear TypeError
+    const commandNames: string[] = [];
     for (let index = 0; index < commands.length; index++) {
       const name = commands[index][0];
       if (typeof name !== 'string' || name === '') {
         throw new Error(`Redis command #${index} has no name`);
       }
+
+      commandNames.push(name.toUpperCase());
     }
 
+    return await this.execOrThrow<TResults>(this.redis.multi(commands), commandNames);
+  }
+
+  /**
+   * Executes a queued MULTI and returns its results; throws a `RedisTransactionError` when a command failed or the
+   * transaction was discarded. `commandNames` only names the failed commands in the error.
+   */
+  private async execOrThrow<TResults extends unknown[] = unknown[]>(multi: ChainableCommander, commandNames: string[] = []): Promise<TResults> {
     let replies: [Error | null, unknown][] | null;
     try {
-      replies = await this.redis.multi(commands).exec();
+      replies = await multi.exec();
     } catch (error) {
       // EXECABORT: ioredis keeps the errors of the commands refused while queued, without their position
       const previousErrors = (error as { previousErrors?: Error[] })?.previousErrors;
       if (previousErrors && previousErrors.length > 0) {
-        throw new RedisTransactionError(previousErrors.map(previousError => ({ error: previousError })), [], true, commands.length);
+        throw new RedisTransactionError(previousErrors.map(previousError => ({ error: previousError })), [], true, commandNames.length);
       }
 
       throw error;
     }
 
     if (!replies) {
-      throw new RedisTransactionError([], [], true, commands.length);
+      throw new RedisTransactionError([], [], true, commandNames.length);
     }
 
     const results: unknown[] = new Array(replies.length);
@@ -1139,7 +1236,7 @@ export class RedisCacheService {
     for (let index = 0; index < replies.length; index++) {
       const [error, result] = replies[index];
       if (error) {
-        errors.push({ index, command: String(commands[index][0]).toUpperCase(), error });
+        errors.push({ index, command: commandNames[index], error });
         results[index] = null;
       } else {
         results[index] = result;
@@ -1147,7 +1244,7 @@ export class RedisCacheService {
     }
 
     if (errors.length > 0) {
-      throw new RedisTransactionError(errors, results, false, commands.length);
+      throw new RedisTransactionError(errors, results, false, replies.length);
     }
 
     return results as TResults;
