@@ -1,6 +1,6 @@
 import { CallHandler, ExecutionContext, Injectable, NestInterceptor } from "@nestjs/common";
 import { Observable } from "rxjs";
-import { ComplexityExceededException, ApplyComplexityOptions, DecoratorUtils, ComplexityUtils } from "@multiversx/sdk-nestjs-common";
+import { ComplexityExceededException, ApplyComplexityOptions, DecoratorUtils, ComplexityUtils, splitQueryParam } from "@multiversx/sdk-nestjs-common";
 
 @Injectable()
 export class ComplexityInterceptor implements NestInterceptor {
@@ -26,7 +26,8 @@ export class ComplexityInterceptor implements NestInterceptor {
   private handleHttpRequest(target: any, context: ExecutionContext) {
     const query = context.switchToHttp().getRequest().query;
 
-    const fields: string[] = query.fields?.split(",") ?? [];
+    // copied: a repeated param is the array of the request itself, and fields are added below
+    const fields: string[] = query.fields ? [...splitQueryParam('fields', query.fields)] : [];
 
     for (const [field, value] of Object.entries(query)) {
       if (value === "true") {

@@ -1,3 +1,9 @@
+/** Codes of the axios and node errors of a request that got no answer. */
+const NO_ANSWER_CODES = new Set([
+  'ECONNABORTED', 'ETIMEDOUT', 'ECONNREFUSED', 'ECONNRESET', 'EPIPE',
+  'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'ERR_NETWORK',
+]);
+
 export interface RetryOptions {
   /** Whether a failure is retried; every failure by default. A failure that is not retried is thrown at once. */
   isRetryable?: (error: unknown) => boolean;
@@ -13,13 +19,15 @@ export class RetryUtils {
   }
 
   /**
-   * A failure worth asking again: 429, 5xx, or an HTTP request that got no answer (timeout, network), i.e. an axios error
-   * without a status. Any other error, e.g. a bug in the caller, is not retried.
+   * A failure worth asking again: 429, 5xx, or a request that got no answer (timeout, refused or reset connection, DNS).
+   * Any other error, e.g. a bug in the caller, is not retried.
    */
   static isTransientHttpError(error: unknown): boolean {
     const status = RetryUtils.httpStatus(error);
     if (status === undefined) {
-      return (error as { name?: unknown } | undefined)?.name === 'AxiosError';
+      const { code, name } = (error ?? {}) as { code?: unknown, name?: unknown };
+      // axios keeps the name of the socket error it wraps ('Error'); an older `ApiService` gives no code
+      return typeof code === 'string' ? NO_ANSWER_CODES.has(code) : name === 'AxiosError';
     }
 
     return status === 429 || status >= 500;

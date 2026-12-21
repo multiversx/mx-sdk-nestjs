@@ -1,7 +1,7 @@
 import Redis from 'ioredis';
 import { Inject, Injectable } from '@nestjs/common';
 import { MetricsService, PerformanceProfiler } from '@multiversx/sdk-nestjs-monitoring';
-import { OriginLogger } from '@multiversx/sdk-nestjs-common';
+import { OriginLogger, RetryUtils } from '@multiversx/sdk-nestjs-common';
 import { RedlockConfiguration } from './redlock.configuration';
 import { LockTimeoutError } from './errors/lock.timeout.error';
 import { RedlockLogLevel } from './entities/redlock.log.level';
@@ -80,7 +80,7 @@ export class RedlockService {
       const releasePromise = async (redis: Redis) => await redis.del(lockKey);
       await Promise.allSettled(successInstances.map(releasePromise));
 
-      await this.sleep(config.retryInterval);
+      await RetryUtils.sleep(config.retryInterval);
 
       retryTimes++;
     } while (retryTimes <= config.maxRetries && profiler.peek() < config.keyExpiration);
@@ -96,10 +96,6 @@ export class RedlockService {
 
     // The SET command with NX returns null if the key already exists
     return { result: result !== null, redis };
-  }
-
-  private sleep(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, Number(ms)));
   }
 
   async using<T>(type: string, key: string, action: (signal: { aborted: boolean }) => Promise<T>, keyExpiration: number | RedlockConfiguration): Promise<T> {

@@ -177,6 +177,7 @@ export class ApiService {
           status: error.response?.status,
           message: error.message,
           name: error.name,
+          code: error.code,
         };
 
         logger.error(customError);
@@ -213,6 +214,7 @@ export class ApiService {
           status: error.response?.status,
           message: error.message,
           name: error.name,
+          code: error.code,
         };
 
         logger.error(customError);
@@ -332,6 +334,7 @@ export class ApiService {
       status: error.response?.status,
       message: error.message,
       name: error.name,
+      code: error.code,
       stack: error.stack,
     };
   }

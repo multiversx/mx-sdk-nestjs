@@ -1,4 +1,5 @@
 import { Logger } from "@nestjs/common";
+import { MetricsService } from "@multiversx/sdk-nestjs-monitoring";
 import { Locker, LockResult } from "../../src/utils/locker";
 
 describe('Locker', () => {
@@ -14,6 +15,14 @@ describe('Locker', () => {
 
     await expect(Locker.lock('locker-success', job)).resolves.toBe(LockResult.SUCCESS);
     expect(job).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the job result when the metric fails', async () => {
+    const setJobResult = jest.spyOn(MetricsService, 'setJobResult').mockImplementation(() => { throw new Error('metric'); });
+
+    await expect(Locker.lock('locker-metric', () => Promise.resolve())).resolves.toBe(LockResult.SUCCESS);
+    expect(setJobResult).toHaveBeenCalledTimes(1);
+    expect(setJobResult).toHaveBeenCalledWith('locker-metric', 'success', expect.any(Number));
   });
 
   it('reports an error for a failing job without throwing', async () => {

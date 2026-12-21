@@ -41,6 +41,8 @@ export * from './pipes/parse.transaction.hash.pipe';
 export * from './pipes/parse.nft.array.pipe';
 export * from './pipes/parse.collection.array.pipe';
 export * from './pipes/parse.single.string.pipe';
+export { splitQueryParam } from './pipes/query.param.utils';
+export * from './guards/single.string.query.guard';
 export * from './common/entities/amount';
 export * from './common/config';
 export * from './common/swappable-settings';

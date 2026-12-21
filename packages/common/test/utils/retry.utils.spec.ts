@@ -49,5 +49,14 @@ describe('RetryUtils', () => {
     expect(RetryUtils.isTransientHttpError({ name: 'AxiosError', message: 'timeout of 1000ms exceeded' })).toBe(true);
     expect(RetryUtils.isTransientHttpError(new TypeError('x is undefined'))).toBe(false);
     expect(RetryUtils.isTransientHttpError({ status: 400 })).toBe(false);
+    expect(RetryUtils.isTransientHttpError(undefined)).toBe(false);
+  });
+
+  it.each(['ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND', 'ECONNABORTED'])('a request without an answer (%s) is transient whatever its name', (code) => {
+    expect(RetryUtils.isTransientHttpError({ name: 'Error', code })).toBe(true);
+  });
+
+  it('an axios error on an answer that was received is not transient', () => {
+    expect(RetryUtils.isTransientHttpError({ name: 'AxiosError', code: 'ERR_BAD_RESPONSE' })).toBe(false);
   });
 });

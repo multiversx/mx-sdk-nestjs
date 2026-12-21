@@ -1,4 +1,4 @@
-import { DecoratorUtils } from "@multiversx/sdk-nestjs-common";
+import { DecoratorUtils, splitQueryParam } from "@multiversx/sdk-nestjs-common";
 import { CallHandler, ExecutionContext, Injectable, NestInterceptor } from "@nestjs/common";
 import { Observable } from "rxjs";
 import { map } from 'rxjs/operators';
@@ -36,7 +36,7 @@ export class FieldsInterceptor implements NestInterceptor {
           const result = JSON.parse(JSON.stringify(resultRef));
           const fieldsArgument = request.query.fields;
           if (fieldsArgument) {
-            const fields = Array.isArray(fieldsArgument) ? fieldsArgument : fieldsArgument.split(',');
+            const fields = splitQueryParam('fields', fieldsArgument);
             if (Array.isArray(result)) {
               for (const item of result) {
                 this.transformItem(item, fields);

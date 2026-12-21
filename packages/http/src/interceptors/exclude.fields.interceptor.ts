@@ -1,3 +1,4 @@
+import { splitQueryParam } from '@multiversx/sdk-nestjs-common';
 import { Injectable, NestInterceptor, ExecutionContext, CallHandler } from '@nestjs/common';
 import { Observable } from 'rxjs';
 import { map } from 'rxjs/operators';
@@ -24,7 +25,7 @@ export class ExcludeFieldsInterceptor implements NestInterceptor {
           const result = JSON.parse(JSON.stringify(resultRef));
           const excludeFieldsArgument = request.query.excludeFields;
           if (excludeFieldsArgument) {
-            const excludeFields = Array.isArray(excludeFieldsArgument) ? excludeFieldsArgument : excludeFieldsArgument.split(',');
+            const excludeFields = splitQueryParam('excludeFields', excludeFieldsArgument);
             if (Array.isArray(result)) {
               for (const item of result) {
                 this.transformItem(item, excludeFields);
