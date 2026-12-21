@@ -96,6 +96,15 @@ describe('CacheService', () => {
       expect(setLocalSpy).toHaveBeenCalledWith(key, 'value', 2, true);
     });
 
+    it.each([0, false, '', null])('should keep the falsy redis value %p locally', async (value) => {
+      const key = `refresh-falsy-${String(value)}`;
+      redisCacheService.getWithRemainingTtl.mockResolvedValue({ value, remainingTtl: 5 });
+
+      await cacheService.refreshLocal(key, 10);
+
+      expect(inMemoryCacheService.get(key)).toBe(value);
+    });
+
     it('should delete the local key when the remaining redis ttl is 0', async () => {
       const key = 'refresh-zero-remaining-ttl';
       inMemoryCacheService.set(key, 'old-local', 10);

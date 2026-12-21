@@ -195,6 +195,12 @@ export class ConfigService {
   - `keys`: An array of keys to retrieve.
 - **Returns:** A `Promise` that resolves to the cached values (`null` if not found) and their remaining time-to-live in seconds, aligned with the input keys and read in a single round-trip. On error, all keys are returned as not found.
 
+#### `multiOrThrow<TResults>(commands: RedisCommand[]): Promise<TResults>`
+
+- **Parameters:**
+  - `commands`: The commands to run in one MULTI/EXEC, with lowercase names, e.g. `[['set', 'key', 'value', 'EX', 60], ['incr', 'counter']]`.
+- **Returns:** A `Promise` that resolves to the result of every command. When any command fails, or the transaction is discarded (EXECABORT), it rejects with a `RedisTransactionError` with every failed command (`errors`), one entry per command in `results` (`null` for the failed ones, empty when `aborted`) and whether nothing ran (`aborted`). After an EXECABORT the `errors` have no `index` and no `command`: Redis does not say which commands it refused. Redis has no rollback: the commands that did not fail stay applied. Any other error, such as a lost connection or a client `commandTimeout`, is thrown as is: the commands may still run, even twice, since ioredis sends them again after a reconnect. Retrying is only safe for idempotent ones. It replaces the deprecated `asyncMulti`, which returns `[error, result]` pairs without throwing.
+
 #### `saddWithTtl(key: string, values: string[], ttl: number): Promise<number>`
 
 - **Parameters:**
@@ -205,7 +211,7 @@ export class ConfigService {
 
 #### Optional ttl on write methods
 
-`increment`, `decrement`, `incrby`, `hset`, `hsetMany`, `hincrby`, `zadd`, `zincrby` and `rpush` accept an optional trailing `ttl` in seconds. When it is positive, the write and `EXPIRE` run in one `MULTI/EXEC` transaction, so the key can never be left without an expiration, and the expiration is refreshed on every write (sliding). Without a ttl (`null` or omitted), the command runs alone and the key's current expiration is left unchanged, so a new key is created without one. A ttl that is not a positive integer (`0`, negative, fractional, a string) throws before writing. Unlike `set`, which skips the write when the ttl is `0` or below, these methods throw, since they cannot skip a write and still return its result. Redis transactions do not roll back: if the write fails at execution time (for example `WRONGTYPE`), `EXPIRE` still applies to the existing key.
+`increment`, `decrement`, `incrby`, `hset`, `hsetMany`, `hincrby`, `zadd`, `zincrby` and `rpush` accept an optional trailing `ttl` in seconds. When it is positive, the write and `EXPIRE` run in one `MULTI/EXEC` transaction, so the key can never be left without an expiration, and the expiration is refreshed on every write (sliding). Without a ttl (`null` or omitted), the command runs alone and the key's current expiration is left unchanged, so a new key is created without one. A ttl that is not a positive integer (`0`, negative, fractional, a string) throws before writing. Unlike `set`, which skips the write when the ttl is not a positive integer, these methods throw, since they cannot skip a write and still return its result. Redis transactions do not roll back: if the write fails at execution time (for example `WRONGTYPE`), `EXPIRE` still applies to the existing key.
 
 **Note:** These are just some of the methods available in the `RedisCacheService` class.
 
@@ -251,17 +257,19 @@ Examples:
 
 ## Methods
 
-#### `get<T>(key: string): Promise<T | undefined>`
+#### `get<T>(key: string, options?: CacheGetOptions): Promise<T | undefined>`
 
 - **Parameters:**
   - `key`: The key of the item to retrieve. The method first checks the local in-memory cache, and if not found, it retrieves the value from the Redis cache.
+  - `options.setLocal` (optional): after a Redis hit, also keep the value in the in-memory cache. Default `false`.
+  - `options.localTtl` (optional): in-memory ttl in seconds for `setLocal`, capped to the time the key still has to live in Redis. Default 6 seconds.
 - **Returns:** A `Promise` that resolves to the cached value or `undefined` if the key is not found.
 
 #### `getMany<T>(keys: string[]): Promise<(T | undefined)[]>`
 
 - **Parameters:**
   - `keys`: An array of keys to retrieve. The method first checks the local in-memory cache, and for missing keys, it retrieves values from the Redis cache.
-- **Returns:** A `Promise` that resolves to an array of cached values corresponding to the input keys. Values may be `undefined` if not found.
+- **Returns:** A `Promise` that resolves to an array of cached values corresponding to the input keys. Values are `undefined` if not found, and also for a cached `null`.
 
 #### `set<T>(key: string, value: T, ttl: number, cacheNullable?: boolean): Promise<void>`
 

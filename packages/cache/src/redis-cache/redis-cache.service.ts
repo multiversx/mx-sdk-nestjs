@@ -3,9 +3,12 @@ import { Inject, Injectable } from '@nestjs/common';
 import { MetricsService, PerformanceProfiler } from '@multiversx/sdk-nestjs-monitoring';
 import { OriginLogger } from '@multiversx/sdk-nestjs-common';
 import { REDIS_CLIENT_TOKEN } from '@multiversx/sdk-nestjs-redis';
+import { RedisCommand, RedisCommandError, RedisTransactionError } from './redis.transaction.error';
+import { isCacheableTtl } from './redis.ttl.utils';
 
 @Injectable()
 export class RedisCacheService {
+  private static readonly SCAN_COUNT = 1000;
   private readonly logger = new OriginLogger(RedisCacheService.name);
 
   constructor(
@@ -39,6 +42,10 @@ export class RedisCacheService {
   async getMany<T>(
     keys: string[],
   ): Promise<(T | undefined | null)[]> {
+    if (keys.length === 0) {
+      return [];
+    }
+
     const performanceProfiler = new PerformanceProfiler();
     try {
       const items = await this.redis.mget(keys);
@@ -177,7 +184,9 @@ export class RedisCacheService {
       return;
     }
 
-    if (typeof ttl === 'number' && ttl <= 0) {
+    // null means no expiration; NaN would otherwise store the key without one
+    if (ttl !== null && !isCacheableTtl(ttl)) {
+      this.warnInvalidTtl(ttl);
       return;
     }
 
@@ -201,12 +210,24 @@ export class RedisCacheService {
     }
   }
 
+  /** Logs a ttl that cannot be stored, except a number of 0 or below, which means "do not cache". */
+  private warnInvalidTtl(ttl: unknown): void {
+    if (!(typeof ttl === 'number' && ttl <= 0)) {
+      this.logger.warn(`Not cached in redis: the ttl must be a positive integer number of seconds, got ${typeof ttl} '${ttl}'`);
+    }
+  }
+
   async setMany<T>(
     keys: string[],
     values: T[],
     ttl: number,
     cacheNullable: boolean = true,
   ): Promise<void> {
+    if (!isCacheableTtl(ttl)) {
+      this.warnInvalidTtl(ttl);
+      return;
+    }
+
     const performanceProfiler = new PerformanceProfiler();
     try {
       let commands = [];
@@ -224,7 +245,7 @@ export class RedisCacheService {
           return ['set', key, JSON.stringify(values[index]), 'EX', ttl.toString()];
         });
       }
-      await this.asyncMulti(commands);
+      await this.execMultiOrThrow(commands);
     } catch (error) {
       if (error instanceof Error) {
         this.logger.error('RedisCache - An error occurred while trying to set many in redis cache.', {
@@ -290,24 +311,15 @@ export class RedisCacheService {
   async deleteByPattern(keyPattern: string): Promise<void> {
     const performanceProfiler = new PerformanceProfiler();
     try {
-      const stream = this.redis.scanStream({
-        match: keyPattern,
-        count: 10,
-      });
-      const dels: [][] = await new Promise((resolve, reject) => {
-        let delKeys: [][] = [];
-        stream.on('data', function (resultKeys) {
-          delKeys = [...delKeys, ...resultKeys.map((key: string) => ['del', key])];
-        });
-        stream.on('end', () => {
-          resolve(delKeys);
-        });
-        stream.on('error', (err) => {
-          reject(err);
-        });
-      });
-
-      await this.asyncMulti(dels);
+      // page by page, so the matched keys are never all in memory; SCAN tolerates keys deleted while it iterates
+      let cursor = '0';
+      do {
+        const [nextCursor, keys] = await this.redis.scan(cursor, 'MATCH', keyPattern, 'COUNT', RedisCacheService.SCAN_COUNT);
+        cursor = nextCursor;
+        if (keys.length > 0) {
+          await this.redis.del(keys);
+        }
+      } while (cursor !== '0');
     } catch (error) {
       if (error instanceof Error) {
         this.logger.error('An error occurred while trying to delete from redis cache by pattern.', {
@@ -365,17 +377,22 @@ export class RedisCacheService {
     return value;
   }
 
-  async scan(pattern: string): Promise<string[]> {
-    const found: string[] = [];
-    let cursor = '0';
-    do {
-      const reply = await this.redis.scan(cursor, 'MATCH', pattern);
+  async scan(pattern: string, count: number = RedisCacheService.SCAN_COUNT): Promise<string[]> {
+    this.assertScanCount(count);
 
-      cursor = reply[0];
-      found.push(...reply[1]);
-    } while (cursor !== '0');
+    return await this.runCommand('SCAN', { pattern }, async () => {
+      const found: string[] = [];
+      let cursor = '0';
+      do {
+        const [nextCursor, keys] = await this.redis.scan(cursor, 'MATCH', pattern, 'COUNT', count);
+        cursor = nextCursor;
+        for (const key of keys) {
+          found.push(key);
+        }
+      } while (cursor !== '0');
 
-    return found;
+      return found;
+    });
   }
 
   async increment(
@@ -1160,29 +1177,177 @@ export class RedisCacheService {
 
     const multi = this.redis.multi();
     write(multi);
+    multi.expire(key, ttl);
 
-    let results: [Error | null, unknown][] | null;
     try {
-      results = await multi.expire(key, ttl).exec();
+      const [result] = await this.execOrThrow(multi);
+      return result as T;
     } catch (error) {
-      // EXECABORT hides the reason a command was rejected while queued (e.g. OOM); ioredis keeps it in previousErrors
-      const previousError = (error as { previousErrors?: Error[] })?.previousErrors?.[0];
-      throw previousError ?? error;
+      // the error of the write itself, as without a ttl
+      if (error instanceof RedisTransactionError && error.errors.length > 0) {
+        throw error.errors[0].error;
+      }
+
+      throw error;
+    }
+  }
+
+  /**
+   * Runs `commands` in one MULTI/EXEC. Throws a `RedisTransactionError` listing every failed command; Redis has no
+   * rollback, so the others stay applied. A very large transaction delays every other client while it runs.
+   */
+  async multiOrThrow<TResults extends unknown[] = unknown[]>(commands: RedisCommand[]): Promise<TResults> {
+    if (commands.length === 0) {
+      return [] as unknown as TResults;
     }
 
-    if (!results) {
-      throw new Error('The redis transaction was aborted');
+    return await this.runCommand('MULTI', { commandsCount: commands.length, firstCommand: commands[0][0] }, () => this.execMultiOrThrow<TResults>(commands));
+  }
+
+  /** `multiOrThrow` without its log and metric, for the methods that log their failures themselves. */
+  private async execMultiOrThrow<TResults extends unknown[] = unknown[]>(commands: RedisCommand[]): Promise<TResults> {
+    if (commands.length === 0) {
+      return [] as unknown as TResults;
     }
 
-    for (const [error] of results) {
+    // ioredis would fail on it with an unclear TypeError
+    const commandNames: string[] = [];
+    for (let index = 0; index < commands.length; index++) {
+      const name = commands[index][0];
+      if (typeof name !== 'string' || name === '') {
+        throw new Error(`Redis command #${index} has no name`);
+      }
+
+      if (name !== name.toLowerCase()) {
+        throw new Error(`Redis command #${index} '${name}' must be lowercase`);
+      }
+
+      commandNames.push(name.toUpperCase());
+    }
+
+    return await this.execOrThrow<TResults>(this.redis.multi(commands), commandNames);
+  }
+
+  private async execOrThrow<TResults extends unknown[] = unknown[]>(multi: ChainableCommander, commandNames: string[] = []): Promise<TResults> {
+    let replies: [Error | null, unknown][] | null;
+    try {
+      replies = await multi.exec();
+    } catch (error) {
+      // EXECABORT: ioredis keeps the errors of the commands refused while queued, without their position. It also fills
+      // previousErrors when the client stops waiting (commandTimeout), but then the commands may still have run.
+      if (error instanceof Error && error.message.startsWith('EXECABORT')) {
+        // none when EXEC itself is refused, e.g. out of memory only by then
+        const previousErrors = (error as { previousErrors?: Error[] }).previousErrors ?? [];
+        const causes = previousErrors.length > 0 ? previousErrors : [error];
+        throw new RedisTransactionError(causes.map(cause => ({ error: cause })), [], true, commandNames.length);
+      }
+
+      throw error;
+    }
+
+    if (!replies) {
+      throw new RedisTransactionError([], [], true, commandNames.length);
+    }
+
+    const results: unknown[] = new Array(replies.length);
+    const errors: RedisCommandError[] = [];
+    for (let index = 0; index < replies.length; index++) {
+      const [error, result] = replies[index];
       if (error) {
-        throw error;
+        errors.push({ index, command: commandNames[index], error });
+        results[index] = null;
+      } else {
+        results[index] = result;
       }
     }
 
-    return results[0][1] as T;
+    if (errors.length > 0) {
+      throw new RedisTransactionError(errors, results, false, replies.length);
+    }
+
+    return results as TResults;
   }
 
+  async pfadd(key: string, elements: string[]): Promise<number> {
+    return await this.runCommand('PFADD', { key, elementsCount: elements.length }, () => this.redis.pfadd(key, elements as unknown as string)); // passed as one array, not spread: no call stack limit on large lists
+  }
+
+  async pfcount(keys: string | string[]): Promise<number> {
+    const keyList = Array.isArray(keys) ? keys : [keys];
+    if (keyList.length === 0) {
+      return 0;
+    }
+
+    return await this.runCommand('PFCOUNT', this.keysContext(keyList), () => this.redis.pfcount(keyList));
+  }
+
+  async pfmerge(destination: string, sourceKeys: string[]): Promise<void> {
+    await this.runCommand('PFMERGE', { destination, ...this.keysContext(sourceKeys) }, () => this.redis.pfmerge(destination, sourceKeys));
+  }
+
+  async unlink(keys: string | string[]): Promise<number> {
+    const keyList = Array.isArray(keys) ? keys : [keys];
+    if (keyList.length === 0) {
+      return 0;
+    }
+
+    return await this.runCommand('UNLINK', this.keysContext(keyList), () => this.redis.unlink(keyList));
+  }
+
+  async exists(keys: string | string[]): Promise<number> {
+    const keyList = Array.isArray(keys) ? keys : [keys];
+    if (keyList.length === 0) {
+      return 0;
+    }
+
+    return await this.runCommand('EXISTS', this.keysContext(keyList), () => this.redis.exists(keyList));
+  }
+
+  async sscan(key: string, cursor: string | number, options?: { match?: string, count?: number }): Promise<[string, string[]]> {
+    const args: (string | number)[] = [];
+    if (options?.match) {
+      args.push('MATCH', options.match);
+    }
+    if (options?.count !== undefined) {
+      this.assertScanCount(options.count);
+      args.push('COUNT', options.count);
+    }
+
+    return await this.runCommand('SSCAN', { key, cursor }, () => this.redis.sscan(key, cursor, ...(args as ['MATCH', string])));
+  }
+
+  private assertScanCount(count: number): void {
+    if (!(Number.isSafeInteger(count) && count > 0)) {
+      throw new Error(`Redis SCAN count must be a positive integer, got ${count}`);
+    }
+  }
+
+  private keysContext(keys: string[]): Record<string, unknown> {
+    return { keysCount: keys.length, firstKey: keys[0] };
+  }
+
+  private async runCommand<T>(name: string, context: Record<string, unknown>, command: () => Promise<T>): Promise<T> {
+    const performanceProfiler = new PerformanceProfiler();
+    try {
+      return await command();
+    } catch (error) {
+      if (error instanceof Error) {
+        this.logger.error(`An error occurred while trying to ${name.toLowerCase()} in redis.`, {
+          exception: error?.toString(),
+          ...context,
+        });
+      }
+      throw error;
+    } finally {
+      performanceProfiler.stop();
+      this.metricsService.setRedisDuration(name, performanceProfiler.duration);
+    }
+  }
+
+  /**
+   * @deprecated Use `multiOrThrow`: this returns `[error, result]` pairs and does not throw when a command fails, so a
+   * failed write goes unnoticed unless every pair is checked.
+   */
   asyncMulti = async (commands: any[]) => {
     const profiler = new PerformanceProfiler();
     const multi = this.redis.multi(commands);
@@ -1190,6 +1355,7 @@ export class RedisCacheService {
       const data = await multi.exec();
       return data;
     } finally {
+      profiler.stop();
       this.metricsService.setRedisDuration('MULTI', profiler.duration);
     }
   };
