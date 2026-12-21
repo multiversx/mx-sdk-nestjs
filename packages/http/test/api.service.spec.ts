@@ -29,4 +29,23 @@ describe('ApiService errors', () => {
     expect(error).toMatchObject({ code: 'ECONNREFUSED', status: undefined });
     expect(RetryUtils.isTransientHttpError(error)).toBe(true);
   });
+
+  it.each(['stalled', 'cut'])('an answer %s after its headers is transient', async (path) => {
+    const server = createServer((request, response) => {
+      response.writeHead(200, { 'content-length': 1000 });
+      response.write('{');
+      if (request.url === '/cut') {
+        setTimeout(() => response.socket?.end(), 20);
+      }
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/${path}`;
+    const error = await apiService.get(url, { timeout: 100 }).catch((e: unknown) => e);
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+
+    expect(error).toMatchObject({ status: 200, code: 'ERR_BAD_RESPONSE' });
+    expect(RetryUtils.isTransientHttpError(error)).toBe(true);
+  });
 });

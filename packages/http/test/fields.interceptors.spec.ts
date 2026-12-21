@@ -24,18 +24,21 @@ describe('interceptors reading fields and excludeFields', () => {
     } as unknown as ExecutionContext;
   };
 
-  it.each([['a,b'], [['a', 'b']]])('accept %p', async (value) => {
+  it.each([['a,b'], [['a', 'b']], [['a,b', 'b']]])('accept %p', async (value) => {
     await expect(lastValueFrom(new FieldsInterceptor().intercept(contextWith({ fields: value }), next))).resolves.toEqual({ a: 1, b: 2 });
     await expect(lastValueFrom(new ExcludeFieldsInterceptor().intercept(contextWith({ excludeFields: value }), next))).resolves.toEqual({ c: 3 });
     expect(() => new ComplexityInterceptor().intercept(contextWith({ fields: value }), next)).not.toThrow();
   });
 
-  it('refuse an object with a 400', async () => {
+  it('refuse an object with a 400 before the handler runs', () => {
     const value = { x: 'a' };
 
-    await expect(lastValueFrom(new FieldsInterceptor().intercept(contextWith({ fields: value }), next))).rejects.toBeInstanceOf(BadRequestException);
-    await expect(lastValueFrom(new ExcludeFieldsInterceptor().intercept(contextWith({ excludeFields: value }), next))).rejects.toBeInstanceOf(BadRequestException);
-    expect(() => new ComplexityInterceptor().intercept(contextWith({ fields: value }), next)).toThrow(BadRequestException);
+    const handle = jest.fn();
+
+    expect(() => new FieldsInterceptor().intercept(contextWith({ fields: value }), { handle })).toThrow(BadRequestException);
+    expect(() => new ExcludeFieldsInterceptor().intercept(contextWith({ excludeFields: value }), { handle })).toThrow(BadRequestException);
+    expect(() => new ComplexityInterceptor().intercept(contextWith({ fields: value }), { handle })).toThrow(BadRequestException);
+    expect(handle).not.toHaveBeenCalled();
   });
 
   it('ComplexityInterceptor does not change a repeated fields param of the request', () => {

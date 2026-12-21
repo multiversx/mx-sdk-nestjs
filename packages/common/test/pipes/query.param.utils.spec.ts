@@ -11,14 +11,15 @@ const metadata = { type: 'query', data: 'identifiers' } as ArgumentMetadata;
 const address = 'erd1qga7ze0l03chfgru0a32wxqf2226nzrxnyhzer9lmudqhjgy7ycqjjyknz';
 
 describe('splitQueryParam', () => {
-  it('splits a string and keeps an array of strings', () => {
+  it('splits a string and every string of an array', () => {
     expect(splitQueryParam('a', 'x,y')).toEqual(['x', 'y']);
     expect(splitQueryParam('a', ['x', 'y'])).toEqual(['x', 'y']);
+    expect(splitQueryParam('a', ['x,y', 'z'])).toEqual(['x', 'y', 'z']);
   });
 
   it('refuses objects and arrays with non-string items', () => {
     expect(() => splitQueryParam('a', { b: '1' })).toThrow(BadRequestException);
-    expect(() => splitQueryParam('a', [{ b: '1' }])).toThrow("Validation failed for argument 'a' (comma separated values, or the parameter repeated with one value each, are expected)");
+    expect(() => splitQueryParam('a', [{ b: '1' }])).toThrow("Validation failed for argument 'a' (comma separated values are expected)");
   });
 });
 

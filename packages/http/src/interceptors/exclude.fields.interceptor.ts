@@ -12,7 +12,9 @@ export class ExcludeFieldsInterceptor implements NestInterceptor {
       return next.handle();
     }
 
-    const request = context.getArgByIndex(0);
+    // parsed before the handler runs, so that an invalid param is refused without side effects
+    const excludeFieldsArgument = context.getArgByIndex(0).query.excludeFields;
+    const excludeFields = excludeFieldsArgument ? splitQueryParam('excludeFields', excludeFieldsArgument) : undefined;
 
     return next
       .handle()
@@ -23,9 +25,7 @@ export class ExcludeFieldsInterceptor implements NestInterceptor {
           }
 
           const result = JSON.parse(JSON.stringify(resultRef));
-          const excludeFieldsArgument = request.query.excludeFields;
-          if (excludeFieldsArgument) {
-            const excludeFields = splitQueryParam('excludeFields', excludeFieldsArgument);
+          if (excludeFields) {
             if (Array.isArray(result)) {
               for (const item of result) {
                 this.transformItem(item, excludeFields);
