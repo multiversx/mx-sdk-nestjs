@@ -35,6 +35,7 @@ export class ElasticService {
     this.metricsService.setElasticDuration(index, ElasticMetricType.count, profiler.duration);
 
     if (options?.throwOnPartial) {
+      this.assertSearchAnswer(index, result.data);
       ElasticPartialResultsError.throwIfPartial(index, result.data);
     }
 
@@ -49,6 +50,7 @@ export class ElasticService {
    *
    * Unless `allowPartialResults`, a shard failure or a search timeout makes Elasticsearch fail the whole request, and the
    * http error of `ApiService` is thrown. A partial answer received anyway throws an `ElasticPartialResultsError`.
+   * With `allowPartialResults`, a partial answer is only logged as a warning.
    */
   async aggregate<TAggregations = Record<string, any>>(
     collection: string | string[],
@@ -77,11 +79,19 @@ export class ElasticService {
 
     this.metricsService.setElasticDuration(index, ElasticMetricType.aggregation, profiler.duration);
 
-    if (!allowPartialResults) {
-      ElasticPartialResultsError.throwIfPartial(index, result.data);
+    this.assertSearchAnswer(index, result.data);
+
+    const partialError = ElasticPartialResultsError.from(index, result.data);
+    if (partialError) {
+      if (!allowPartialResults) {
+        throw partialError;
+      }
+
+      this.logger.warn(`${partialError.message}; continuing with partial results`);
     }
 
-    return result.data?.aggregations ?? {};
+    // no aggregations when no index matches, e.g. a wildcard
+    return result.data.aggregations ?? {};
   }
 
   async getCardinality(collection: string | string[], field: string, elasticQuery?: ElasticQuery | Record<string, any>, options?: ElasticCardinalityOptions): Promise<number> {
@@ -90,12 +100,13 @@ export class ElasticService {
       cardinality.precision_threshold = options.precisionThreshold;
     }
 
-    const aggregations = await this.aggregate<{ result?: { value: number | null } }>(collection, { result: { cardinality } }, elasticQuery, options);
+    const aggregations = await this.aggregate<{ result?: { value: number } }>(collection, { result: { cardinality } }, elasticQuery, options);
     return Number(aggregations.result?.value ?? 0);
   }
 
+  /** Sum of a numeric field, computed by Elasticsearch in double precision: not exact above 2^53, e.g. for token amounts. */
   async getSum(collection: string | string[], field: string, elasticQuery?: ElasticQuery | Record<string, any>, options?: ElasticAggregationOptions): Promise<number> {
-    const aggregations = await this.aggregate<{ result?: { value: number | null } }>(collection, { result: { sum: { field } } }, elasticQuery, options);
+    const aggregations = await this.aggregate<{ result?: { value: number } }>(collection, { result: { sum: { field } } }, elasticQuery, options);
     return Number(aggregations.result?.value ?? 0);
   }
 
@@ -123,11 +134,17 @@ export class ElasticService {
     const buckets = aggregations.counts?.buckets ?? {};
     const counts = {} as Record<TKey, number>;
     for (const key of keys) {
-      // no aggregations in the answer when no index matches, e.g. a wildcard
       counts[key] = Number(buckets[key]?.doc_count ?? 0);
     }
 
     return counts;
+  }
+
+  /** Refuses a 200 that is not from Elasticsearch, e.g. the html page of a proxy: it would be read as a count of 0. */
+  private assertSearchAnswer(index: string, answer: any): void {
+    if (!answer?._shards) {
+      throw new Error(`The answer to the elastic search on '${index}' is not a search result`);
+    }
   }
 
   private toIndex(collection: string | string[]): string {

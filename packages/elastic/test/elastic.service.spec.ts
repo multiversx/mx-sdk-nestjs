@@ -251,9 +251,9 @@ describe('ElasticService counts and aggregations', () => {
 
   it('refuses an empty collection list instead of querying every index', async () => {
     await expect(elasticService.getCount([])).rejects.toThrow('At least one elastic collection is required');
-    await expect(elasticService.getSum([], 'fee')).rejects.toThrow('At least one elastic collection is required');
-    await expect(elasticService.getSum(['blocks', ''], 'fee')).rejects.toThrow('At least one elastic collection is required');
-    await expect(elasticService.getSum('', 'fee')).rejects.toThrow('At least one elastic collection is required');
+    await expect(elasticService.getSum([], 'feeNum')).rejects.toThrow('At least one elastic collection is required');
+    await expect(elasticService.getSum(['blocks', ''], 'feeNum')).rejects.toThrow('At least one elastic collection is required');
+    await expect(elasticService.getSum('', 'feeNum')).rejects.toThrow('At least one elastic collection is required');
     expect(post).not.toHaveBeenCalled();
   });
 
@@ -274,12 +274,12 @@ describe('ElasticService counts and aggregations', () => {
       post.mockResolvedValue({ data: { _shards: shardsOk, aggregations: { total: { value: 5 } } } });
       const query = ElasticQuery.create().withMustMatchCondition('status', 'success');
 
-      const result = await elasticService.aggregate(['a', 'b'], { total: { sum: { field: 'fee' } } }, query, { settings: { timeout: 10 } });
+      const result = await elasticService.aggregate(['a', 'b'], { total: { sum: { field: 'feeNum' } } }, query, { settings: { timeout: 10 } });
 
       expect(result).toEqual({ total: { value: 5 } });
       expect(post).toHaveBeenCalledWith(
         'http://elastic/a,b/_search?allow_partial_search_results=false',
-        { size: 0, track_total_hits: false, aggs: { total: { sum: { field: 'fee' } } }, query: query.toJson().query },
+        { size: 0, track_total_hits: false, aggs: { total: { sum: { field: 'feeNum' } } }, query: query.toJson().query },
         { timeout: 10 },
       );
       expect(setElasticDuration).toHaveBeenCalledWith('a,b', 'aggregation', expect.any(Number));
@@ -298,10 +298,13 @@ describe('ElasticService counts and aggregations', () => {
       await expect(elasticService.aggregate('a', {})).rejects.toBeInstanceOf(ElasticPartialResultsError);
     });
 
-    it('returns partial results when allowed', async () => {
+    it('returns partial results with a warning when allowed', async () => {
       post.mockResolvedValue({ data: { _shards: { total: 2, successful: 1, failed: 1 }, aggregations: { x: { value: 1 } } } });
 
+      const warn = jest.spyOn((elasticService as any).logger, 'warn').mockImplementation(() => { });
+
       await expect(elasticService.aggregate('a', {}, undefined, { allowPartialResults: true })).resolves.toEqual({ x: { value: 1 } });
+      expect(warn).toHaveBeenCalledWith("Elastic search on 'a' failed on 1 of 2 shards: unknown; continuing with partial results");
       expect(post.mock.calls[0][0]).toBe('http://elastic/a/_search?allow_partial_search_results=true');
     });
 
@@ -322,6 +325,16 @@ describe('ElasticService counts and aggregations', () => {
       expect(post.mock.calls[0][1].query).toEqual({ match_all: {} });
     });
 
+    it('refuses an answer that is not from Elasticsearch instead of reading it as 0', async () => {
+      post.mockResolvedValue({ data: '<html>login</html>' });
+      const message = "The answer to the elastic search on 'a' is not a search result";
+
+      await expect(elasticService.getSum('a', 'feeNum')).rejects.toThrow(message);
+      await expect(elasticService.getSum('a', 'feeNum', undefined, { allowPartialResults: true })).rejects.toThrow(message);
+      await expect(elasticService.getCounts('a', { x: {} })).rejects.toThrow(message);
+      await expect(elasticService.getCount('a', undefined, { throwOnPartial: true })).rejects.toThrow(message);
+    });
+
     it('returns an empty object when there are no aggregations', async () => {
       post.mockResolvedValue({ data: { _shards: shardsOk } });
 
@@ -330,16 +343,16 @@ describe('ElasticService counts and aggregations', () => {
   });
 
   describe('aggregation helpers', () => {
-    it('getCardinality and getSum read the value, 0 when null', async () => {
+    it('getCardinality and getSum read the value', async () => {
       post
         .mockResolvedValueOnce({ data: { _shards: shardsOk, aggregations: { result: { value: 42 } } } })
-        .mockResolvedValueOnce({ data: { _shards: shardsOk, aggregations: { result: { value: null } } } });
+        .mockResolvedValueOnce({ data: { _shards: shardsOk, aggregations: { result: { value: 1.5 } } } });
 
       await expect(elasticService.getCardinality('accounts', 'address')).resolves.toBe(42);
-      await expect(elasticService.getSum('transactions', 'fee')).resolves.toBe(0);
+      await expect(elasticService.getSum('transactions', 'feeNum')).resolves.toBe(1.5);
 
       expect(post.mock.calls[0][1].aggs).toEqual({ result: { cardinality: { field: 'address' } } });
-      expect(post.mock.calls[1][1].aggs).toEqual({ result: { sum: { field: 'fee' } } });
+      expect(post.mock.calls[1][1].aggs).toEqual({ result: { sum: { field: 'feeNum' } } });
     });
 
     it('getCounts counts several queries in one request, keyed', async () => {
@@ -371,7 +384,7 @@ describe('ElasticService counts and aggregations', () => {
       post.mockResolvedValue({ data: { _shards: { total: 0, successful: 0, failed: 0 } } });
 
       await expect(elasticService.getCounts('none-*', { all: {}, recent: {} })).resolves.toEqual({ all: 0, recent: 0 });
-      await expect(elasticService.getSum('none-*', 'fee')).resolves.toBe(0);
+      await expect(elasticService.getSum('none-*', 'feeNum')).resolves.toBe(0);
       await expect(elasticService.getCardinality('none-*', 'address')).resolves.toBe(0);
     });
   });
