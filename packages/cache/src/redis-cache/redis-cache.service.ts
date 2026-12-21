@@ -210,10 +210,10 @@ export class RedisCacheService {
     }
   }
 
-  /** Logs a ttl that cannot be stored, except 0 or below, which means "do not cache". */
-  private warnInvalidTtl(ttl: number): void {
-    if (!(Number(ttl) <= 0)) {
-      this.logger.warn(`Not cached in redis: the ttl must be a positive integer number of seconds, got ${ttl}`);
+  /** Logs a ttl that cannot be stored, except a number of 0 or below, which means "do not cache". */
+  private warnInvalidTtl(ttl: unknown): void {
+    if (!(typeof ttl === 'number' && ttl <= 0)) {
+      this.logger.warn(`Not cached in redis: the ttl must be a positive integer number of seconds, got ${typeof ttl} '${ttl}'`);
     }
   }
 
@@ -1235,10 +1235,11 @@ export class RedisCacheService {
     } catch (error) {
       // EXECABORT: ioredis keeps the errors of the commands refused while queued, without their position. It also fills
       // previousErrors when the client stops waiting (commandTimeout), but then the commands may still have run.
-      const previousErrors = (error as { previousErrors?: Error[] })?.previousErrors;
-      const isExecAbort = error instanceof Error && error.message.startsWith('EXECABORT');
-      if (isExecAbort && previousErrors && previousErrors.length > 0) {
-        throw new RedisTransactionError(previousErrors.map(previousError => ({ error: previousError })), [], true, commandNames.length);
+      if (error instanceof Error && error.message.startsWith('EXECABORT')) {
+        // none when EXEC itself is refused, e.g. out of memory only by then
+        const previousErrors = (error as { previousErrors?: Error[] }).previousErrors ?? [];
+        const causes = previousErrors.length > 0 ? previousErrors : [error];
+        throw new RedisTransactionError(causes.map(cause => ({ error: cause })), [], true, commandNames.length);
       }
 
       throw error;

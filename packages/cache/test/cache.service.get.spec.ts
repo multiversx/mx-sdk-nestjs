@@ -78,5 +78,13 @@ describe('CacheService get and getMany', () => {
       expect(values).toEqual([0, false, '', 0, undefined]);
       expect(redisCacheService.getMany).toHaveBeenCalledWith(['get-many-c', 'get-many-d', 'get-many-e']);
     });
+
+    it('returns undefined for a null cached in memory, as for one in redis, without reading redis', async () => {
+      inMemoryCacheService.set('get-many-null', null, 60);
+      redisCacheService.getMany.mockResolvedValue([]);
+
+      await expect(cacheService.getMany(['get-many-null'])).resolves.toEqual([undefined]);
+      expect(redisCacheService.getMany).toHaveBeenCalledWith([]);
+    });
   });
 });

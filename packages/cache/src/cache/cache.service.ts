@@ -262,7 +262,8 @@ export class CacheService {
       values[missingIndex] = remoteValue ?? undefined;
     }
 
-    return values;
+    // a cached null is undefined whether it was found in memory or in redis, where it looks like a missing key
+    return values.map(value => value ?? undefined);
   }
 
   async set<T>(

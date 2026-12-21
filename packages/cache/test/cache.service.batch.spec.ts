@@ -26,7 +26,7 @@ describe('CacheService batch writes', () => {
   });
 
   it('batchSet skips the keys whose ttl is not a positive integer', async () => {
-    await cacheService.batchSet(['a', 'b', 'c', 'd', 'e'], [1, 2, 3, 4, 5], [60, NaN, 0, -1, 1.5], false, false);
+    await cacheService.batchSet(['a', 'b', 'c', 'd', 'e', 'f'], [1, 2, 3, 4, 5, 6], [60, NaN, 0, -1, 1.5, ' 60 '] as number[], false, false);
 
     expect(redisCacheService.multiOrThrow).toHaveBeenCalledWith([['set', 'a', '1', 'ex', 60]]);
   });

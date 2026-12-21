@@ -199,7 +199,7 @@ export class ConfigService {
 
 - **Parameters:**
   - `commands`: The commands to run in one MULTI/EXEC, with lowercase names, e.g. `[['set', 'key', 'value', 'EX', 60], ['incr', 'counter']]`.
-- **Returns:** A `Promise` that resolves to the result of every command. When any command fails, or the transaction is discarded (EXECABORT), it rejects with a `RedisTransactionError` with every failed command (`errors`), one entry per command in `results` (`null` for the failed ones, empty when `aborted`) and whether nothing ran (`aborted`). After an EXECABORT the `errors` have no `index` and no `command`: Redis does not say which commands it refused. Redis has no rollback: the commands that did not fail stay applied. Any other error, such as a lost connection or a client `commandTimeout`, is thrown as is: the commands may still have run, so retrying is only safe for idempotent ones. It replaces the deprecated `asyncMulti`, which returns `[error, result]` pairs without throwing.
+- **Returns:** A `Promise` that resolves to the result of every command. When any command fails, or the transaction is discarded (EXECABORT), it rejects with a `RedisTransactionError` with every failed command (`errors`), one entry per command in `results` (`null` for the failed ones, empty when `aborted`) and whether nothing ran (`aborted`). After an EXECABORT the `errors` have no `index` and no `command`: Redis does not say which commands it refused. Redis has no rollback: the commands that did not fail stay applied. Any other error, such as a lost connection or a client `commandTimeout`, is thrown as is: the commands may still run, even twice, since ioredis sends them again after a reconnect. Retrying is only safe for idempotent ones. It replaces the deprecated `asyncMulti`, which returns `[error, result]` pairs without throwing.
 
 #### `saddWithTtl(key: string, values: string[], ttl: number): Promise<number>`
 
@@ -269,7 +269,7 @@ Examples:
 
 - **Parameters:**
   - `keys`: An array of keys to retrieve. The method first checks the local in-memory cache, and for missing keys, it retrieves values from the Redis cache.
-- **Returns:** A `Promise` that resolves to an array of cached values corresponding to the input keys. Values may be `undefined` if not found.
+- **Returns:** A `Promise` that resolves to an array of cached values corresponding to the input keys. Values are `undefined` if not found, and also for a cached `null`.
 
 #### `set<T>(key: string, value: T, ttl: number, cacheNullable?: boolean): Promise<void>`
 

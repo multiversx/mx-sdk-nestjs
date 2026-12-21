@@ -186,6 +186,17 @@ describe('RedisCacheService multiOrThrow and typed commands', () => {
       expect(error.message).toBe(`The redis transaction was aborted, no command ran: ${oom.message}`);
     });
 
+    it('reports an EXECABORT without command errors as an aborted transaction too', async () => {
+      const execAbort = Object.assign(new Error('EXECABORT Transaction discarded because of: OOM command not allowed'), { previousErrors: [] });
+      exec.mockRejectedValue(execAbort);
+      jest.spyOn((redisCacheService as any).logger, 'error').mockImplementation(() => { });
+
+      const error = await redisCacheService.multiOrThrow([['set', 'a', '1']]).catch(error => error);
+
+      expect(error).toBeInstanceOf(RedisTransactionError);
+      expect(error).toMatchObject({ aborted: true, errors: [{ error: execAbort }], cause: execAbort });
+    });
+
     it('rethrows a connection error as is', async () => {
       const closed = new Error('Connection is closed.');
       exec.mockRejectedValue(closed);
@@ -213,13 +224,13 @@ describe('RedisCacheService multiOrThrow and typed commands', () => {
       expect(error.message).toBe('The redis transaction was aborted, no command ran');
     });
 
-    it.each([[0, 0], [-5, 0], [NaN, 1], [1.5, 1], ['abc', 1]])('set and setMany do not cache for the ttl %p, with %p warnings each', async (ttl, warnings) => {
+    it.each([[0, 0], [-5, 0], [NaN, 1], [1.5, 1], ['abc', 1], ['', 1], [' 60 ', 1], ['060', 1], ['1e2', 1], [true, 1]])('set and setMany do not cache for the ttl %p, with %p warnings each', async (ttl, warnings) => {
       redis.set = jest.fn();
       const logWarn = jest.spyOn((redisCacheService as any).logger, 'warn').mockImplementation(() => { });
 
-      await redisCacheService.set('a', 1, ttl as number);
+      await redisCacheService.set('a', 1, ttl as unknown as number);
       expect(logWarn).toHaveBeenCalledTimes(warnings);
-      await redisCacheService.setMany(['a'], [1], ttl as number);
+      await redisCacheService.setMany(['a'], [1], ttl as unknown as number);
       expect(logWarn).toHaveBeenCalledTimes(2 * warnings);
 
       expect(redis.set).not.toHaveBeenCalled();
