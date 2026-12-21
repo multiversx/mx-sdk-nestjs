@@ -1,4 +1,4 @@
-import { DecoratorUtils } from "@multiversx/sdk-nestjs-common";
+import { DecoratorUtils, splitQueryParam } from "@multiversx/sdk-nestjs-common";
 import { CallHandler, ExecutionContext, Injectable, NestInterceptor } from "@nestjs/common";
 import { Observable } from "rxjs";
 import { map } from 'rxjs/operators';
@@ -23,7 +23,9 @@ export class FieldsInterceptor implements NestInterceptor {
       return next.handle();
     }
 
-    const request = context.getArgByIndex(0);
+    // parsed before the handler runs, so that an invalid param is refused without side effects
+    const fieldsArgument = context.getArgByIndex(0).query.fields;
+    const fields = fieldsArgument ? splitQueryParam('fields', fieldsArgument) : undefined;
 
     return next
       .handle()
@@ -34,9 +36,7 @@ export class FieldsInterceptor implements NestInterceptor {
           }
 
           const result = JSON.parse(JSON.stringify(resultRef));
-          const fieldsArgument = request.query.fields;
-          if (fieldsArgument) {
-            const fields = Array.isArray(fieldsArgument) ? fieldsArgument : fieldsArgument.split(',');
+          if (fields) {
             if (Array.isArray(result)) {
               for (const item of result) {
                 this.transformItem(item, fields);

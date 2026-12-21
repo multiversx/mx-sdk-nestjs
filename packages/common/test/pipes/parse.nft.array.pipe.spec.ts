@@ -39,6 +39,10 @@ describe('ParseNftArrayPipe', () => {
         const invalidNftIdentifiers = ['ABCDE-efb116-02', 'ABCDE-efb116'];
         await expect(target.transform(invalidNftIdentifiers, {} as ArgumentMetadata)).rejects.toThrow(BadRequestException);
       });
+
+      it('should throw BadRequestException for an object query param', async () => {
+        await expect(target.transform({ a: 'x' } as any, {} as ArgumentMetadata)).rejects.toThrow(BadRequestException);
+      });
     });
   });
 });

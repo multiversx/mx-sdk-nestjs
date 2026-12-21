@@ -3,6 +3,7 @@ import {
   BadRequestException,
   PipeTransform,
 } from "@nestjs/common";
+import { splitQueryParam } from "./query.param.utils";
 
 export class ParseHashArrayPipe
   implements
@@ -28,7 +29,7 @@ export class ParseHashArrayPipe
         return resolve(undefined);
       }
 
-      const hashes = Array.isArray(value) ? value : value.split(",");
+      const hashes = splitQueryParam(metadata.data, value);
 
       for (const hash of hashes) {
         if (hash.length !== this.length) {

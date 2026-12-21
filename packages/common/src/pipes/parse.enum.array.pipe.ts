@@ -1,4 +1,5 @@
 import { ArgumentMetadata, BadRequestException, PipeTransform } from "@nestjs/common";
+import { splitQueryParam } from "./query.param.utils";
 
 export class ParseEnumArrayPipe<T extends { [name: string]: any }> implements PipeTransform<string | undefined, Promise<string[] | undefined>> {
   constructor(private readonly type: T) { }
@@ -9,7 +10,7 @@ export class ParseEnumArrayPipe<T extends { [name: string]: any }> implements Pi
         return resolve(undefined);
       }
 
-      const values = Array.isArray(value) ? value : value.split(',');
+      const values = splitQueryParam(metadata.data, value);
 
       const expectedValues = this.getValues(this.type);
       for (const value of values) {
