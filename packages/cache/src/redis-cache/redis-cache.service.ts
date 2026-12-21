@@ -4,6 +4,7 @@ import { MetricsService, PerformanceProfiler } from '@multiversx/sdk-nestjs-moni
 import { OriginLogger } from '@multiversx/sdk-nestjs-common';
 import { REDIS_CLIENT_TOKEN } from '@multiversx/sdk-nestjs-redis';
 import { RedisCommand, RedisCommandError, RedisTransactionError } from './redis.transaction.error';
+import { isCacheableTtl } from './redis.ttl.utils';
 
 @Injectable()
 export class RedisCacheService {
@@ -41,6 +42,10 @@ export class RedisCacheService {
   async getMany<T>(
     keys: string[],
   ): Promise<(T | undefined | null)[]> {
+    if (keys.length === 0) {
+      return [];
+    }
+
     const performanceProfiler = new PerformanceProfiler();
     try {
       const items = await this.redis.mget(keys);
@@ -180,7 +185,8 @@ export class RedisCacheService {
     }
 
     // null means no expiration; NaN would otherwise store the key without one
-    if (ttl !== null && !(Number.isSafeInteger(ttl) && ttl > 0)) {
+    if (ttl !== null && !isCacheableTtl(ttl)) {
+      this.warnInvalidTtl(ttl);
       return;
     }
 
@@ -204,13 +210,21 @@ export class RedisCacheService {
     }
   }
 
+  /** Logs a ttl that cannot be stored, except 0 or below, which means "do not cache". */
+  private warnInvalidTtl(ttl: number): void {
+    if (!(Number(ttl) <= 0)) {
+      this.logger.warn(`Not cached in redis: the ttl must be a positive integer number of seconds, got ${ttl}`);
+    }
+  }
+
   async setMany<T>(
     keys: string[],
     values: T[],
     ttl: number,
     cacheNullable: boolean = true,
   ): Promise<void> {
-    if (!(Number.isSafeInteger(ttl) && ttl > 0)) {
+    if (!isCacheableTtl(ttl)) {
+      this.warnInvalidTtl(ttl);
       return;
     }
 
@@ -364,9 +378,7 @@ export class RedisCacheService {
   }
 
   async scan(pattern: string, count: number = RedisCacheService.SCAN_COUNT): Promise<string[]> {
-    if (!(Number.isSafeInteger(count) && count > 0)) {
-      throw new Error(`Redis SCAN count must be a positive integer, got ${count}`);
-    }
+    this.assertScanCount(count);
 
     return await this.runCommand('SCAN', { pattern }, async () => {
       const found: string[] = [];
@@ -1206,6 +1218,10 @@ export class RedisCacheService {
         throw new Error(`Redis command #${index} has no name`);
       }
 
+      if (name !== name.toLowerCase()) {
+        throw new Error(`Redis command #${index} '${name}' must be lowercase`);
+      }
+
       commandNames.push(name.toUpperCase());
     }
 
@@ -1217,9 +1233,11 @@ export class RedisCacheService {
     try {
       replies = await multi.exec();
     } catch (error) {
-      // EXECABORT: ioredis keeps the errors of the commands refused while queued, without their position
+      // EXECABORT: ioredis keeps the errors of the commands refused while queued, without their position. It also fills
+      // previousErrors when the client stops waiting (commandTimeout), but then the commands may still have run.
       const previousErrors = (error as { previousErrors?: Error[] })?.previousErrors;
-      if (previousErrors && previousErrors.length > 0) {
+      const isExecAbort = error instanceof Error && error.message.startsWith('EXECABORT');
+      if (isExecAbort && previousErrors && previousErrors.length > 0) {
         throw new RedisTransactionError(previousErrors.map(previousError => ({ error: previousError })), [], true, commandNames.length);
       }
 
@@ -1289,11 +1307,18 @@ export class RedisCacheService {
     if (options?.match) {
       args.push('MATCH', options.match);
     }
-    if (options?.count) {
+    if (options?.count !== undefined) {
+      this.assertScanCount(options.count);
       args.push('COUNT', options.count);
     }
 
     return await this.runCommand('SSCAN', { key, cursor }, () => this.redis.sscan(key, cursor, ...(args as ['MATCH', string])));
+  }
+
+  private assertScanCount(count: number): void {
+    if (!(Number.isSafeInteger(count) && count > 0)) {
+      throw new Error(`Redis SCAN count must be a positive integer, got ${count}`);
+    }
   }
 
   private keysContext(keys: string[]): Record<string, unknown> {

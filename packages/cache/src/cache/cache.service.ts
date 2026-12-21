@@ -5,6 +5,7 @@ import '@multiversx/sdk-nestjs-common/lib/utils/extensions/array.extensions';
 import { InMemoryCacheService } from '../in-memory-cache/in-memory-cache.service';
 import { RedisCacheService } from '../redis-cache/redis-cache.service';
 import { RedisCommand } from '../redis-cache/redis.transaction.error';
+import { isCacheableTtl } from '../redis-cache/redis.ttl.utils';
 import { CachingModuleOptions } from '../entities/caching.module.options';
 import { ADDITIONAL_CACHING_OPTIONS } from '../entities/common';
 import { CacheGetOptions } from './cache.get.options';
@@ -346,7 +347,7 @@ export class CacheService {
   async refreshLocal<T>(key: string, ttl: number = this.getCacheTtl()): Promise<T | undefined> {
     const { value, remainingTtl } = await this.redisCacheService.getWithRemainingTtl<T>(key);
     const localTtl = this.capTtlToRemainingTtl(ttl, remainingTtl);
-    if (value && localTtl > 0) {
+    if (value !== undefined && localTtl > 0) {
       this.setLocal<T>(key, value, localTtl);
     } else {
       this.logger.log(`Deleting local cache key '${key}'`);
@@ -610,7 +611,7 @@ export class CacheService {
     const sets: RedisCommand[] = [];
     for (const [index, key] of keys.entries()) {
       const ttl = ttls[index];
-      if (Number.isSafeInteger(ttl) && ttl > 0) {
+      if (isCacheableTtl(ttl)) {
         sets.push(['set', key, JSON.stringify(values[index]), 'ex', ttl]);
       }
     }
@@ -712,7 +713,7 @@ export class CacheService {
       const sign = Math.round(Math.random()) * 2 - 1;
       const amount = Math.floor(Math.random() * ((ttl * spread) / 100));
 
-      ttl = ttl + sign * amount;
+      ttl = Number(ttl) + sign * amount; // a numeric string would be concatenated
     }
 
     return ttl;

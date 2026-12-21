@@ -31,6 +31,15 @@ describe('CacheService batch writes', () => {
     expect(redisCacheService.multiOrThrow).toHaveBeenCalledWith([['set', 'a', '1', 'ex', 60]]);
   });
 
+  it('batchSet accepts ttls given as numeric strings, also when spreading them', async () => {
+    jest.spyOn(Math, 'random').mockReturnValue(0.9);
+
+    await cacheService.batchSet(['a', 'b'], [1, 2], ['60', '600'] as unknown as number[], false);
+
+    expect(redisCacheService.multiOrThrow).toHaveBeenCalledWith([['set', 'a', '1', 'ex', '60'], ['set', 'b', '2', 'ex', 654]]);
+    jest.restoreAllMocks();
+  });
+
   it('batchDelCache deletes the keys with one DEL per batch of 1000, in one transaction', async () => {
     const keys = Array.from({ length: 2500 }, (_, index) => `batch-del-${index}`);
 

@@ -198,8 +198,8 @@ export class ConfigService {
 #### `multiOrThrow<TResults>(commands: RedisCommand[]): Promise<TResults>`
 
 - **Parameters:**
-  - `commands`: The commands to run in one MULTI/EXEC, e.g. `[['set', 'key', 'value', 'EX', 60], ['incr', 'counter']]`.
-- **Returns:** A `Promise` that resolves to the result of every command. When any command fails, or the transaction is discarded (EXECABORT), it rejects with a `RedisTransactionError` listing every failed command (`errors`), the results of the others (`results`) and whether nothing ran (`aborted`). Redis has no rollback: the commands that did not fail stay applied. It replaces the deprecated `asyncMulti`, which returns `[error, result]` pairs without throwing.
+  - `commands`: The commands to run in one MULTI/EXEC, with lowercase names, e.g. `[['set', 'key', 'value', 'EX', 60], ['incr', 'counter']]`.
+- **Returns:** A `Promise` that resolves to the result of every command. When any command fails, or the transaction is discarded (EXECABORT), it rejects with a `RedisTransactionError` with every failed command (`errors`), one entry per command in `results` (`null` for the failed ones, empty when `aborted`) and whether nothing ran (`aborted`). After an EXECABORT the `errors` have no `index` and no `command`: Redis does not say which commands it refused. Redis has no rollback: the commands that did not fail stay applied. Any other error, such as a lost connection or a client `commandTimeout`, is thrown as is: the commands may still have run, so retrying is only safe for idempotent ones. It replaces the deprecated `asyncMulti`, which returns `[error, result]` pairs without throwing.
 
 #### `saddWithTtl(key: string, values: string[], ttl: number): Promise<number>`
 

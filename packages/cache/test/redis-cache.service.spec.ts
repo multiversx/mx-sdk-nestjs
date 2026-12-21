@@ -194,6 +194,14 @@ describe('RedisCacheService multiOrThrow and typed commands', () => {
       await expect(redisCacheService.multiOrThrow([['set', 'a', '1']])).rejects.toBe(closed);
     });
 
+    it('rethrows a client timeout as is, since the commands may have run', async () => {
+      const timeout = Object.assign(new Error('Command timed out'), { previousErrors: [new Error('Command timed out')] });
+      exec.mockRejectedValue(timeout);
+      jest.spyOn((redisCacheService as any).logger, 'error').mockImplementation(() => { });
+
+      await expect(redisCacheService.multiOrThrow([['incr', 'a']])).rejects.toBe(timeout);
+    });
+
     it('throws when the transaction is aborted without an answer', async () => {
       exec.mockResolvedValue(null);
       jest.spyOn((redisCacheService as any).logger, 'error').mockImplementation(() => { });
@@ -205,12 +213,35 @@ describe('RedisCacheService multiOrThrow and typed commands', () => {
       expect(error.message).toBe('The redis transaction was aborted, no command ran');
     });
 
-    it.each([0, -5, NaN, 1.5])('set does not cache, nor call redis, for the ttl %p', async (ttl) => {
+    it.each([[0, 0], [-5, 0], [NaN, 1], [1.5, 1], ['abc', 1]])('set and setMany do not cache for the ttl %p, with %p warnings each', async (ttl, warnings) => {
       redis.set = jest.fn();
+      const logWarn = jest.spyOn((redisCacheService as any).logger, 'warn').mockImplementation(() => { });
 
-      await redisCacheService.set('a', 1, ttl);
+      await redisCacheService.set('a', 1, ttl as number);
+      expect(logWarn).toHaveBeenCalledTimes(warnings);
+      await redisCacheService.setMany(['a'], [1], ttl as number);
+      expect(logWarn).toHaveBeenCalledTimes(2 * warnings);
 
       expect(redis.set).not.toHaveBeenCalled();
+      expect(redis.multi).not.toHaveBeenCalled();
+    });
+
+    it('set and setMany accept a ttl given as a numeric string', async () => {
+      redis.set = jest.fn().mockResolvedValue('OK');
+      exec.mockResolvedValue([[null, 'OK']]);
+
+      await redisCacheService.set('a', 1, '60' as unknown as number);
+      await redisCacheService.setMany(['b'], [2], '60' as unknown as number);
+
+      expect(redis.set).toHaveBeenCalledWith('a', '1', 'EX', '60');
+      expect(redis.multi).toHaveBeenCalledWith([['set', 'b', '2', 'EX', '60']]);
+    });
+
+    it('getMany returns [] for no keys without calling redis', async () => {
+      redis.mget = jest.fn();
+
+      await expect(redisCacheService.getMany([])).resolves.toEqual([]);
+      expect(redis.mget).not.toHaveBeenCalled();
     });
 
     it('set stores without an expiration for a null ttl, with one for a positive integer', async () => {
@@ -234,15 +265,6 @@ describe('RedisCacheService multiOrThrow and typed commands', () => {
       }));
     });
 
-    it.each([0, -5, NaN, 1.5])('setMany does not cache, nor call redis, for the ttl %p', async (ttl) => {
-      const logError = jest.spyOn((redisCacheService as any).logger, 'error').mockImplementation(() => { });
-
-      await redisCacheService.setMany(['a'], [1], ttl);
-
-      expect(redis.multi).not.toHaveBeenCalled();
-      expect(logError).not.toHaveBeenCalled();
-    });
-
     it('deleteByPattern deletes each scanned page until the cursor is back to 0', async () => {
       redis.scan = jest.fn()
         .mockResolvedValueOnce(['3', ['a', 'b']])
@@ -261,10 +283,11 @@ describe('RedisCacheService multiOrThrow and typed commands', () => {
       expect(redis.multi).not.toHaveBeenCalled();
     });
 
-    it('refuses a command without a name before sending anything', async () => {
+    it('refuses a command without a name or with an uppercase one before sending anything', async () => {
       jest.spyOn((redisCacheService as any).logger, 'error').mockImplementation(() => { });
 
       await expect(redisCacheService.multiOrThrow([['set', 'a', '1'], []])).rejects.toThrow('Redis command #1 has no name');
+      await expect(redisCacheService.multiOrThrow([['SET', 'a', '1']])).rejects.toThrow("Redis command #0 'SET' must be lowercase");
       expect(redis.multi).not.toHaveBeenCalled();
     });
 
@@ -324,9 +347,11 @@ describe('RedisCacheService multiOrThrow and typed commands', () => {
       expect(setRedisDuration).toHaveBeenCalledWith('SCAN', expect.any(Number));
     });
 
-    it.each([0, -1, 1.5, NaN])('scan refuses the count %p without calling redis', async (count) => {
+    it.each([0, -1, 1.5, NaN])('scan and sscan refuse the count %p without calling redis', async (count) => {
       await expect(redisCacheService.scan('prefix:*', count)).rejects.toThrow(`Redis SCAN count must be a positive integer, got ${count}`);
+      await expect(redisCacheService.sscan('set', 0, { count })).rejects.toThrow(`Redis SCAN count must be a positive integer, got ${count}`);
       expect(redis.scan).not.toHaveBeenCalled();
+      expect(redis.sscan).not.toHaveBeenCalled();
     });
 
     it('sscan passes the cursor, match and count', async () => {
