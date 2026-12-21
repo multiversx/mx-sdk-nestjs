@@ -1,10 +1,12 @@
 import { BadRequestException, forwardRef, Inject, Injectable, Logger } from "@nestjs/common";
-import { ApiService } from "@multiversx/sdk-nestjs-http";
+import { ApiService, ApiSettings } from "@multiversx/sdk-nestjs-http";
 import { MetricsService, ElasticMetricType, PerformanceProfiler } from "@multiversx/sdk-nestjs-monitoring";
 import { ElasticQuery } from "./entities/elastic.query";
 import { ElasticModuleOptions } from "./entities/elastic.module.options";
 import { ElasticSearchAfterOptions } from "./entities/elastic.search.after.options";
 import { ElasticSearchAfterResult } from "./entities/elastic.search.after.result";
+import { ElasticAggregationOptions, ElasticCardinalityOptions, ElasticCountOptions } from "./entities/elastic.request.options";
+import { ElasticPartialResultsError } from "./entities/elastic.partial.results.error";
 
 const SEARCH_AFTER_DEFAULT_PAGE_SIZE = 1000;
 
@@ -20,20 +22,149 @@ export class ElasticService {
     private readonly metricsService: MetricsService,
   ) { }
 
-  async getCount(collection: string, elasticQuery: ElasticQuery | undefined = undefined) {
-    const url = `${this.options.url}/${collection}/_count`;
+  async getCount(collection: string | string[], elasticQuery: ElasticQuery | undefined = undefined, options?: ElasticCountOptions) {
+    const index = this.toIndex(collection);
+    const url = `${this.options.url}/${index}/_count`;
 
     const profiler = new PerformanceProfiler();
 
-    const result: any = await this.post(url, elasticQuery?.toJson());
+    const result: any = await this.post(url, elasticQuery?.toJson(), options?.settings);
 
     profiler.stop();
 
-    this.metricsService.setElasticDuration(collection, ElasticMetricType.count, profiler.duration);
+    this.metricsService.setElasticDuration(index, ElasticMetricType.count, profiler.duration);
+
+    if (options?.throwOnPartial) {
+      this.assertSearchAnswer(index, result.data);
+      ElasticPartialResultsError.throwIfPartial(index, result.data);
+    }
 
     const count = result.data.count;
 
     return count;
+  }
+
+  /**
+   * Runs `aggregations` without returning hits. Only the query of an `ElasticQuery` is sent: its pagination, sort, fields
+   * and `withExtra` (e.g. `runtime_mappings`) are ignored.
+   *
+   * Unless `allowPartialResults`, a shard failure or a search timeout makes Elasticsearch fail the whole request, and the
+   * http error of `ApiService` is thrown. A partial answer received anyway throws an `ElasticPartialResultsError`.
+   * With `allowPartialResults`, a partial answer is only logged as a warning.
+   */
+  async aggregate<TAggregations = Record<string, any>>(
+    collection: string | string[],
+    aggregations: Record<string, any>,
+    elasticQuery?: ElasticQuery | Record<string, any>,
+    options?: ElasticAggregationOptions,
+  ): Promise<TAggregations> {
+    const index = this.toIndex(collection);
+    const allowPartialResults = options?.allowPartialResults ?? false;
+    const url = `${this.options.url}/${index}/_search?allow_partial_search_results=${allowPartialResults}`;
+
+    const body: Record<string, any> = {
+      size: 0,
+      track_total_hits: false,
+      aggs: aggregations,
+    };
+    if (elasticQuery) {
+      body.query = this.toQueryClause(elasticQuery);
+    }
+
+    const profiler = new PerformanceProfiler();
+
+    const result: any = await this.post(url, body, options?.settings);
+
+    profiler.stop();
+
+    this.metricsService.setElasticDuration(index, ElasticMetricType.aggregation, profiler.duration);
+
+    this.assertSearchAnswer(index, result.data);
+
+    const partialError = ElasticPartialResultsError.from(index, result.data);
+    if (partialError) {
+      if (!allowPartialResults) {
+        throw partialError;
+      }
+
+      this.logger.warn(`${partialError.message}; continuing with partial results`);
+    }
+
+    // no aggregations when no index matches, e.g. a wildcard
+    return result.data.aggregations ?? {};
+  }
+
+  async getCardinality(collection: string | string[], field: string, elasticQuery?: ElasticQuery | Record<string, any>, options?: ElasticCardinalityOptions): Promise<number> {
+    const cardinality: Record<string, any> = { field };
+    if (options?.precisionThreshold !== undefined) {
+      cardinality.precision_threshold = options.precisionThreshold;
+    }
+
+    const aggregations = await this.aggregate<{ result?: { value: number } }>(collection, { result: { cardinality } }, elasticQuery, options);
+    return Number(aggregations.result?.value ?? 0);
+  }
+
+  /** Sum of a numeric field, computed by Elasticsearch in double precision: not exact above 2^53, e.g. for token amounts. */
+  async getSum(collection: string | string[], field: string, elasticQuery?: ElasticQuery | Record<string, any>, options?: ElasticAggregationOptions): Promise<number> {
+    const aggregations = await this.aggregate<{ result?: { value: number } }>(collection, { result: { sum: { field } } }, elasticQuery, options);
+    return Number(aggregations.result?.value ?? 0);
+  }
+
+  /** Counts for several queries in one `_search` (`filters` aggregation); a raw clause `{}` counts every document. */
+  async getCounts<TKey extends string>(
+    collection: string | string[],
+    queries: Record<TKey, ElasticQuery | Record<string, any>>,
+    options?: ElasticAggregationOptions,
+  ): Promise<Record<TKey, number>> {
+    const keys = Object.keys(queries) as TKey[];
+    if (keys.length === 0) {
+      return {} as Record<TKey, number>;
+    }
+
+    const index = this.toIndex(collection);
+    const filters: Record<string, any> = {};
+    for (const key of keys) {
+      filters[key] = this.toQueryClause(queries[key]);
+    }
+
+    const aggregations = await this.aggregate<{ counts?: { buckets: Record<string, { doc_count: number } | undefined> } }>(
+      index, { counts: { filters: { filters } } }, undefined, options,
+    );
+
+    const buckets = aggregations.counts?.buckets ?? {};
+    const counts = {} as Record<TKey, number>;
+    for (const key of keys) {
+      counts[key] = Number(buckets[key]?.doc_count ?? 0);
+    }
+
+    return counts;
+  }
+
+  /** Refuses a 200 that is not from Elasticsearch, e.g. the html page of a proxy: it would be read as a count of 0. */
+  private assertSearchAnswer(index: string, answer: any): void {
+    if (!answer?._shards) {
+      throw new Error(`The answer to the elastic search on '${index}' is not a search result`);
+    }
+  }
+
+  private toIndex(collection: string | string[]): string {
+    const collections = Array.isArray(collection) ? collection : [collection];
+
+    // an empty index in the url means every index of the cluster
+    if (collections.length === 0 || collections.some(name => !name)) {
+      throw new Error('At least one elastic collection is required, without empty names');
+    }
+
+    return collections.join(',');
+  }
+
+  private toQueryClause(query: ElasticQuery | Record<string, any>): Record<string, any> {
+    if (query instanceof ElasticQuery) {
+      return query.toJson().query;
+    }
+
+    // Elasticsearch refuses an empty clause
+    return Object.keys(query).length === 0 ? { match_all: {} } : query;
   }
 
   async getItem(collection: string, key: string, identifier: string) {
@@ -194,7 +325,8 @@ export class ElasticService {
    *
    * The iteration is not a snapshot: documents written or re-sorted while it runs can be skipped or returned twice.
    *
-   * By default it throws if any shard fails or the search times out, so `action` never receives a partial page.
+   * By default it throws if any shard fails or the search times out, so `action` never receives a partial page: the
+   * http error of `ApiService`, or an `ElasticPartialResultsError` for a partial answer received anyway.
    * With `allowPartialResults`, partial pages are passed to `action`, logged as warnings and reported in the result:
    * check `partial`, not `maxFailedShards` (a timeout alone leaves it at 0).
    * A partial result can miss documents anywhere in the order (the cursor moves past the failed shard's documents),
@@ -240,22 +372,16 @@ export class ElasticService {
 
       this.metricsService.setElasticDuration(collection, ElasticMetricType.list, profiler.duration);
 
-      const shards = result.data._shards;
-      const hasShardFailures = shards?.failed > 0;
-      const timedOut = result.data.timed_out === true;
-      if (hasShardFailures || timedOut) {
-        const reason = shards?.failures?.[0]?.reason?.reason ?? shards?.failures?.[0]?.reason?.type ?? 'unknown';
-        const message = hasShardFailures
-          ? `Elastic search on '${collection}' failed on ${shards.failed} of ${shards.total} shards: ${reason}`
-          : `Elastic search on '${collection}' timed out`;
+      const partialError = ElasticPartialResultsError.from(collection, result.data);
+      if (partialError) {
         if (!allowPartialResults) {
-          throw new Error(message);
+          throw partialError;
         }
 
-        this.logger.warn(`${message}; continuing with partial results`);
+        this.logger.warn(`${partialError.message}; continuing with partial results`);
         partial = true;
-        timedOutAny ||= timedOut;
-        maxFailedShards = Math.max(maxFailedShards, shards?.failed ?? 0);
+        timedOutAny ||= partialError.timedOut;
+        maxFailedShards = Math.max(maxFailedShards, partialError.failedShards);
       }
 
       const documents = result.data.hits.hits;
@@ -360,7 +486,11 @@ export class ElasticService {
     return await this.apiService.get(url);
   }
 
-  public async post(url: string, body: any) {
+  public async post(url: string, body: any, settings?: ApiSettings) {
+    if (settings) {
+      return await this.apiService.post(url, body, settings);
+    }
+
     return await this.apiService.post(url, body);
   }
 
