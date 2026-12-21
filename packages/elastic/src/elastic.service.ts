@@ -43,7 +43,13 @@ export class ElasticService {
     return count;
   }
 
-  /** Runs `aggregations` without returning hits; throws an `ElasticPartialResultsError` on a partial answer unless `allowPartialResults`. */
+  /**
+   * Runs `aggregations` without returning hits. Only the query of an `ElasticQuery` is sent: its pagination, sort, fields
+   * and `withExtra` (e.g. `runtime_mappings`) are ignored.
+   *
+   * Unless `allowPartialResults`, a shard failure or a search timeout makes Elasticsearch fail the whole request, and the
+   * http error of `ApiService` is thrown. A partial answer received anyway throws an `ElasticPartialResultsError`.
+   */
   async aggregate<TAggregations = Record<string, any>>(
     collection: string | string[],
     aggregations: Record<string, any>,
@@ -69,7 +75,7 @@ export class ElasticService {
 
     profiler.stop();
 
-    this.metricsService.setElasticDuration(index, ElasticMetricType.count, profiler.duration);
+    this.metricsService.setElasticDuration(index, ElasticMetricType.aggregation, profiler.duration);
 
     if (!allowPartialResults) {
       ElasticPartialResultsError.throwIfPartial(index, result.data);
@@ -110,35 +116,29 @@ export class ElasticService {
       filters[key] = this.toQueryClause(queries[key]);
     }
 
-    const aggregations = await this.aggregate<{ counts?: { buckets: Record<string, { doc_count: number }> } }>(
+    const aggregations = await this.aggregate<{ counts?: { buckets: Record<string, { doc_count: number } | undefined> } }>(
       index, { counts: { filters: { filters } } }, undefined, options,
     );
 
     const buckets = aggregations.counts?.buckets ?? {};
     const counts = {} as Record<TKey, number>;
     for (const key of keys) {
-      const bucket = buckets[key];
-      if (!bucket) {
-        throw new Error(`Elastic counts on '${index}' have no bucket '${key}'`);
-      }
-
-      counts[key] = Number(bucket.doc_count);
+      // no aggregations in the answer when no index matches, e.g. a wildcard
+      counts[key] = Number(buckets[key]?.doc_count ?? 0);
     }
 
     return counts;
   }
 
   private toIndex(collection: string | string[]): string {
-    if (!Array.isArray(collection)) {
-      return collection;
-    }
+    const collections = Array.isArray(collection) ? collection : [collection];
 
     // an empty index in the url means every index of the cluster
-    if (collection.length === 0) {
-      throw new Error('At least one elastic collection is required');
+    if (collections.length === 0 || collections.some(name => !name)) {
+      throw new Error('At least one elastic collection is required, without empty names');
     }
 
-    return collection.join(',');
+    return collections.join(',');
   }
 
   private toQueryClause(query: ElasticQuery | Record<string, any>): Record<string, any> {
@@ -308,7 +308,8 @@ export class ElasticService {
    *
    * The iteration is not a snapshot: documents written or re-sorted while it runs can be skipped or returned twice.
    *
-   * By default it throws if any shard fails or the search times out, so `action` never receives a partial page.
+   * By default it throws if any shard fails or the search times out, so `action` never receives a partial page: the
+   * http error of `ApiService`, or an `ElasticPartialResultsError` for a partial answer received anyway.
    * With `allowPartialResults`, partial pages are passed to `action`, logged as warnings and reported in the result:
    * check `partial`, not `maxFailedShards` (a timeout alone leaves it at 0).
    * A partial result can miss documents anywhere in the order (the cursor moves past the failed shard's documents),
@@ -354,22 +355,16 @@ export class ElasticService {
 
       this.metricsService.setElasticDuration(collection, ElasticMetricType.list, profiler.duration);
 
-      const shards = result.data._shards;
-      const hasShardFailures = shards?.failed > 0;
-      const timedOut = result.data.timed_out === true;
-      if (hasShardFailures || timedOut) {
-        const reason = shards?.failures?.[0]?.reason?.reason ?? shards?.failures?.[0]?.reason?.type ?? 'unknown';
-        const message = hasShardFailures
-          ? `Elastic search on '${collection}' failed on ${shards.failed} of ${shards.total} shards: ${reason}`
-          : `Elastic search on '${collection}' timed out`;
+      const partialError = ElasticPartialResultsError.from(collection, result.data);
+      if (partialError) {
         if (!allowPartialResults) {
-          throw new Error(message);
+          throw partialError;
         }
 
-        this.logger.warn(`${message}; continuing with partial results`);
+        this.logger.warn(`${partialError.message}; continuing with partial results`);
         partial = true;
-        timedOutAny ||= timedOut;
-        maxFailedShards = Math.max(maxFailedShards, shards?.failed ?? 0);
+        timedOutAny ||= partialError.timedOut;
+        maxFailedShards = Math.max(maxFailedShards, partialError.failedShards);
       }
 
       const documents = result.data.hits.hits;

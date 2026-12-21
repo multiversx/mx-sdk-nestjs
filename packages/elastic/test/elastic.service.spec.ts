@@ -137,7 +137,9 @@ describe('ElasticService', () => {
       post.mockResolvedValueOnce({ data: { timed_out: true, _shards: { total: 2, successful: 2, failed: 0 }, hits: { hits: [hit('a', [1, 'a'])] } } });
       const action = jest.fn();
 
-      await expect(elasticService.getSearchAfterList('tokens', 'identifier', sortedQuery(), action)).rejects.toThrow("Elastic search on 'tokens' timed out");
+      await expect(elasticService.getSearchAfterList('tokens', 'identifier', sortedQuery(), action)).rejects.toEqual(expect.objectContaining({
+        name: 'ElasticPartialResultsError', message: "Elastic search on 'tokens' timed out", collection: 'tokens', failedShards: 0, timedOut: true,
+      }));
 
       expect(action).not.toHaveBeenCalled();
     });
@@ -227,13 +229,7 @@ describe('ElasticService counts and aggregations', () => {
       const promise = elasticService.getCount('tokens', undefined, { throwOnPartial: true });
 
       await expect(promise).rejects.toBeInstanceOf(ElasticPartialResultsError);
-      await expect(promise).rejects.toThrow("Elastic results on 'tokens' are partial (failed shards: 1, timed out: false)");
-    });
-
-    it('throws on a timeout when throwOnPartial is set', async () => {
-      post.mockResolvedValue({ data: { count: 7, timed_out: true, _shards: shardsOk } });
-
-      await expect(elasticService.getCount('tokens', undefined, { throwOnPartial: true })).rejects.toThrow('timed out: true');
+      await expect(promise).rejects.toThrow("Elastic search on 'tokens' failed on 1 of 2 shards: unknown");
     });
 
     it('returns a complete count when throwOnPartial is set', async () => {
@@ -256,6 +252,8 @@ describe('ElasticService counts and aggregations', () => {
   it('refuses an empty collection list instead of querying every index', async () => {
     await expect(elasticService.getCount([])).rejects.toThrow('At least one elastic collection is required');
     await expect(elasticService.getSum([], 'fee')).rejects.toThrow('At least one elastic collection is required');
+    await expect(elasticService.getSum(['blocks', ''], 'fee')).rejects.toThrow('At least one elastic collection is required');
+    await expect(elasticService.getSum('', 'fee')).rejects.toThrow('At least one elastic collection is required');
     expect(post).not.toHaveBeenCalled();
   });
 
@@ -284,9 +282,17 @@ describe('ElasticService counts and aggregations', () => {
         { size: 0, track_total_hits: false, aggs: { total: { sum: { field: 'fee' } } }, query: query.toJson().query },
         { timeout: 10 },
       );
+      expect(setElasticDuration).toHaveBeenCalledWith('a,b', 'aggregation', expect.any(Number));
     });
 
-    it('throws on partial results by default', async () => {
+    it('passes on the http error of a request failed by Elasticsearch, with its status', async () => {
+      const httpError = { status: 503, response: { error: { type: 'search_phase_execution_exception' } } };
+      post.mockRejectedValue(httpError);
+
+      await expect(elasticService.aggregate('a', {})).rejects.toBe(httpError);
+    });
+
+    it('throws on a partial answer received despite allow_partial_search_results=false', async () => {
       post.mockResolvedValue({ data: { timed_out: true, _shards: shardsOk, aggregations: {} } });
 
       await expect(elasticService.aggregate('a', {})).rejects.toBeInstanceOf(ElasticPartialResultsError);
@@ -361,10 +367,12 @@ describe('ElasticService counts and aggregations', () => {
       expect(post).not.toHaveBeenCalled();
     });
 
-    it('getCounts throws when a bucket is missing', async () => {
-      post.mockResolvedValue({ data: { _shards: shardsOk, aggregations: { counts: { buckets: { all: { doc_count: 10 } } } } } });
+    it('the helpers return 0 when the answer has no aggregations (no matching index)', async () => {
+      post.mockResolvedValue({ data: { _shards: { total: 0, successful: 0, failed: 0 } } });
 
-      await expect(elasticService.getCounts('transactions', { all: {}, recent: {} })).rejects.toThrow("Elastic counts on 'transactions' have no bucket 'recent'");
+      await expect(elasticService.getCounts('none-*', { all: {}, recent: {} })).resolves.toEqual({ all: 0, recent: 0 });
+      await expect(elasticService.getSum('none-*', 'fee')).resolves.toBe(0);
+      await expect(elasticService.getCardinality('none-*', 'address')).resolves.toBe(0);
     });
   });
 });
@@ -373,7 +381,7 @@ describe('ElasticPartialResultsError.throwIfPartial', () => {
   it('throws on failed shards or a timeout, not on a complete answer', () => {
     expect(() => ElasticPartialResultsError.throwIfPartial('a,b', { _shards: { failed: 0 }, timed_out: false })).not.toThrow();
     expect(() => ElasticPartialResultsError.throwIfPartial('a,b', undefined)).not.toThrow();
-    expect(() => ElasticPartialResultsError.throwIfPartial('a,b', { _shards: { failed: 2 } })).toThrow("Elastic results on 'a,b' are partial (failed shards: 2, timed out: false)");
+    expect(() => ElasticPartialResultsError.throwIfPartial('a,b', { _shards: { failed: 2 } })).toThrow("Elastic search on 'a,b' failed on 2 of unknown shards: unknown");
     expect(() => ElasticPartialResultsError.throwIfPartial('a', { timed_out: true })).toThrow(ElasticPartialResultsError);
   });
 });
